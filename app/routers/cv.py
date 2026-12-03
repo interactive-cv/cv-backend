@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +23,25 @@ async def get_master_cv(session: AsyncSession = Depends(get_session)) -> MasterC
         skills_familiar=master.skills_familiar,
         languages=master.languages,
         format=master.format,
+    )
+
+
+@router.get("/api/cv/master/pdf")
+async def download_master_cv_pdf(session: AsyncSession = Depends(get_session)) -> Response:
+    """PDF-версия мастер-CV — кнопка «Скачать в PDF» на лендинге (публично)."""
+    master = (await session.execute(select(MasterCV).where(MasterCV.id == 1))).scalar_one_or_none()
+    if not master:
+        raise AppError("not_found", "Мастер-CV не найден", 404)
+    from app.services.pdf_export import generate_cv_pdf
+
+    try:
+        pdf_bytes = generate_cv_pdf(master.full_markdown, "CV — Григорьев Валерий")
+    except RuntimeError as e:
+        raise AppError("server_error", str(e), 500)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="CV_Grigoriev.pdf"'},
     )
 
 
