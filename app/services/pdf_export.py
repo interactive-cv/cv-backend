@@ -3,11 +3,15 @@
 Подход: markdown → построчный парсинг → fpdf2 multi_cell(markdown=True).
 multi_cell(markdown=True) рендерит **bold** inline, без проблем write_html
 (бордовые заголовки, уехавшие маркеры, пустые страницы).
+
+Заголовки #–#### и GFM-таблицы (| a | b |) рендерятся по-настоящему:
+таблица — через pdf.table() с границами и выделенной шапкой.
 """
 import re
 from pathlib import Path
 
 from fpdf import FPDF
+from fpdf.fonts import FontFace
 
 # Пути поиска шрифта (по приоритету).
 _FONT_PATHS = [
@@ -29,9 +33,9 @@ def _find_font(regular: str, bold: str) -> tuple[str | None, str | None]:
             bold_path = str(d / bold)
         if reg and bold_path:
             break
-    if reg and not bold_path:
-        bold_path = reg
-    return reg, bold_path
+    if reg is None:
+        return None, None
+    return reg, bold_path or reg
 
 
 def _get_fonts() -> tuple[str | None, str | None]:
@@ -53,6 +57,46 @@ def _get_fonts() -> tuple[str | None, str | None]:
 def _strip_links(text: str) -> str:
     """[label](url) → label. multi_cell(markdown=True) не парсит ссылки."""
     return re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1", text)
+
+
+def _strip_md_inline(text: str) -> str:
+    """Убирает ссылки и **-маркеры: для контекстов без markdown-парсинга."""
+    return _strip_links(text).replace("**", "")
+
+
+def _render_table(pdf: FPDF, rows: list[list[str]], lh: float) -> None:
+    """GFM-таблица → настоящая таблица fpdf2 (границы, серая шапка).
+
+    Ширины колонок — пропорционально длине текста, чтобы длинная первая
+    колонка не съедала страницу.
+    """
+    if not rows:
+        return
+    ncols = max(len(r) for r in rows)
+    rows = [r + [""] * (ncols - len(r)) for r in rows]  # выравниваем длину строк
+
+    maxlens = [1] * ncols
+    for r in rows:
+        for j, cell in enumerate(r):
+            maxlens[j] = max(maxlens[j], min(len(cell), 120))
+    total = sum(maxlens)
+    col_widths = [max(15.0, w * 100.0 / total) for w in maxlens]
+    scale = 100.0 / sum(col_widths)
+    col_widths = [w * scale for w in col_widths]
+
+    pdf.set_font("CV", size=9)
+    headings = FontFace(emphasis="BOLD", fill_color=(232, 232, 232))
+    with pdf.table(
+        col_widths=col_widths,
+        line_height=lh - 0.5,
+        text_align="LEFT",
+        headings_style=headings,
+    ) as table:
+        for r in rows:
+            trow = table.row()
+            for cell in r:
+                trow.cell(cell)
+    pdf.ln(2)
 
 
 def generate_cv_pdf(markdown_text: str, title: str = "CV") -> bytes:
@@ -80,16 +124,41 @@ def generate_cv_pdf(markdown_text: str, title: str = "CV") -> bytes:
     # Межстрочный интервал: 6mm — комфортное чтение (не плотно, не разреженно).
     LH = 6.0
 
-    for raw in markdown_text.split("\n"):
-        line = raw.rstrip()
+    lines = markdown_text.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        i += 1
 
         # Пустая строка — небольшой отступ
-        if not line.strip():
+        if not line:
             pdf.ln(2)
             continue
 
-        # Заголовки
-        if line.startswith("### "):
+        # Таблица GFM: собираем весь блок подряд строк с "|" и рендерим целиком
+        if line.startswith("|"):
+            rows: list[list[str]] = []
+            row_line = line  # первая строка блока уже потреблена основным циклом
+            while True:
+                # Разделитель шапки (|---|---|) — не данные
+                if not re.match(r"^\|[-:| ]+\|$", row_line):
+                    cells = [c.strip() for c in row_line.strip("|").split("|")]
+                    rows.append([_strip_md_inline(c) for c in cells])
+                if i >= len(lines) or not lines[i].lstrip().startswith("|"):
+                    break
+                row_line = lines[i].strip()
+                i += 1
+            _render_table(pdf, rows, LH)
+            continue
+
+        # Заголовки (#### раньше ###, иначе не сработает)
+        if line.startswith("#### "):
+            pdf.ln(1.5)
+            pdf.set_font("CV", "B", 11)
+            pdf.multi_cell(0, LH, _strip_links(line[5:].strip()), markdown=True,
+                           align="L", new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(0.5)
+        elif line.startswith("### "):
             pdf.set_font("CV", "B", 11)
             pdf.multi_cell(0, LH, _strip_links(line[4:].strip()), markdown=True,
                            align="L", new_x="LMARGIN", new_y="NEXT")
@@ -111,18 +180,6 @@ def generate_cv_pdf(markdown_text: str, title: str = "CV") -> bytes:
             pdf.set_font("CV", "", 10)
             pdf.multi_cell(0, LH, f"• {text}", markdown=True,
                            align="L", new_x="LMARGIN", new_y="NEXT")
-        elif line.startswith("|"):
-            # Разделитель таблицы — пропускаем
-            if re.match(r"^\|[-:| ]+\|$", line):
-                continue
-            # Строка таблицы: убираем ** (multi_cell не парсит внутри ячеек),
-            # выводим ячейки через разделитель.
-            clean = line.replace("**", "")
-            cells = [c.strip() for c in clean.strip("|").split("|")]
-            text = "   |   ".join(c for c in cells if c)
-            pdf.set_font("CV", "", 9)
-            pdf.multi_cell(0, LH - 0.5, text, align="L",
-                           new_x="LMARGIN", new_y="NEXT")
         elif line == "---":
             pdf.ln(3)
         else:
