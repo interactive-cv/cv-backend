@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     zai_api_key: str = ""
     zai_api_base: str = "https://api.z.ai/api/coding/paas/v4"
     zai_model: str = "glm-5.4"
+    subq_api_key: str = ""
+    subq_api_base: str = "https://api.subq.ai/v1"
     chat_rate_per_hour: int = 50
     chat_rate_per_day: int = 300
     artifact_max_size_mb: int = 100

@@ -6,9 +6,21 @@ import httpx
 
 from app.config import settings
 from app.llm import calls_log
-from app.llm.settings import get_effective_llm_settings
+from app.llm.settings import get_effective_llm_settings, get_model
 
 logger = logging.getLogger(__name__)
+
+
+def provider_conn(model_id: str) -> tuple[str, str]:
+    """(base_url, api_key) провайдера модели.
+
+    zai (по умолчанию) и subq имеют разные эндпоинты и ключи;
+    провайдер описан в реестре LLM_MODELS.
+    """
+    model = get_model(model_id)
+    if model is not None and model.provider == "subq":
+        return settings.subq_api_base, settings.subq_api_key
+    return settings.zai_api_base, settings.zai_api_key
 
 
 async def stream_chat(
@@ -19,7 +31,9 @@ async def stream_chat(
     model_override: str | None = None,
     effort_override: str | None = None,
 ) -> AsyncIterator[str]:
-    """Стримит токены ответа от z.ai (OpenAI-совместимый SSE-протокол).
+    """Стримит токены ответа LLM-провайдера (OpenAI-совместимый SSE-протокол).
+
+    Провайдер определяется моделью (реестр LLM_MODELS): z.ai или SubQ.
 
     messages: список {role, content} — история диалога (без system).
         content — строка или список content-parts для multimodal-запроса
@@ -37,13 +51,15 @@ async def stream_chat(
     длительность; тела запросов не пишутся).
     Поднимает исключение при ошибке API — вызывающий решает, как деградировать.
     """
-    headers = {"Authorization": f"Bearer {settings.zai_api_key}"}
     if model_override and effort_override:
         model, reasoning_effort = model_override, effort_override
     else:
         model, reasoning_effort = await get_effective_llm_settings()
         model = model_override or model
         reasoning_effort = effort_override or reasoning_effort
+    # Эндпоинт и ключ — по провайдеру итоговой модели (zai/subq).
+    base_url, api_key = provider_conn(model)
+    headers = {"Authorization": f"Bearer {api_key}"}
     payload = {
         "model": model,
         "messages": [{"role": "system", "content": system}, *messages],
@@ -57,7 +73,7 @@ async def stream_chat(
     try:
         async with httpx.AsyncClient(timeout=120) as client, client.stream(
             "POST",
-            f"{settings.zai_api_base}/chat/completions",
+            f"{base_url}/chat/completions",
             headers=headers,
             json=payload,
         ) as resp:
