@@ -64,9 +64,13 @@ async def stream_chat(
         "model": model,
         "messages": [{"role": "system", "content": system}, *messages],
         "stream": True,
-        "temperature": temperature,
         "reasoning_effort": reasoning_effort,
     }
+    # SubQ принимает temperature только = 1 (иначе 400 unsupported_value) —
+    # для него параметр опускаем, сервер применит свой дефолт.
+    model_info = get_model(model)
+    if model_info is None or model_info.provider != "subq":
+        payload["temperature"] = temperature
 
     call_id = calls_log.log_start(source, model, reasoning_effort, temperature)
     ok = False
@@ -81,7 +85,11 @@ async def stream_chat(
             async for line in resp.aiter_lines():
                 if line.startswith("data: ") and line != "data: [DONE]":
                     chunk = json.loads(line[6:])
-                    delta = chunk["choices"][0]["delta"].get("content")
+                    # Финальные чанки usage приходят с пустым choices (SubQ).
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0]["delta"].get("content")
                     if delta:
                         yield delta
         ok = True

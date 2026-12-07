@@ -130,6 +130,7 @@ async def test_stream_chat_uses_saved_model_and_effort(monkeypatch):
     body = json.loads(captured["payload"])
     assert body["model"] == "glm-5.3-flash"
     assert body["reasoning_effort"] == "low"
+    assert body["temperature"] == 0.8  # z.ai принимает произвольную temperature
 
     await engine.dispose()
 
@@ -192,7 +193,13 @@ async def test_stream_chat_routes_subq_provider(monkeypatch):
 
     def capture(request: httpx.Request) -> httpx.Response:
         captured["auth"] = request.headers.get("authorization")
-        sse = 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+        captured["payload"] = request.read()
+        # Как у реального SubQ: финальный чанк usage с пустым choices.
+        sse = (
+            'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+            'data: {"choices":[],"usage":{"total_tokens":5}}\n\n'
+            "data: [DONE]\n\n"
+        )
         return httpx.Response(200, text=sse)
 
     subq_route = respx.post(f"{settings.subq_api_base}/chat/completions").mock(side_effect=capture)
@@ -203,5 +210,9 @@ async def test_stream_chat_routes_subq_provider(monkeypatch):
     assert subq_route.called
     assert not zai_route.called
     assert captured["auth"] == "Bearer subq-test-key"
+    # SubQ принимает temperature только = 1 → параметр не передаётся
+    body = json.loads(captured["payload"])
+    assert "temperature" not in body
+    assert body["reasoning_effort"] == "high"
 
     await engine.dispose()
