@@ -14,11 +14,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.config import settings
 from app.db import Base
 from app.llm.settings import (
-    ALLOWED_LLM_MODELS,
-    ALLOWED_REASONING_EFFORTS,
     DEFAULT_REASONING_EFFORT,
     LLM_MODEL_KEY,
+    LLM_MODELS,
     LLM_REASONING_KEY,
+    efforts_for,
+    resolve_llm_settings,
 )
 
 VALID = {"Authorization": f"Bearer {settings.admin_token}"}
@@ -39,8 +40,10 @@ async def test_llm_settings_get_defaults(client):
     body = res.json()
     assert body["model"] == settings.zai_model
     assert body["reasoning_effort"] == DEFAULT_REASONING_EFFORT
-    assert body["available_models"] == ALLOWED_LLM_MODELS
-    assert body["available_reasoning_efforts"] == ALLOWED_REASONING_EFFORTS
+    assert body["available_models"] == [
+        {"id": m.id, "label": m.label, "provider": m.provider} for m in LLM_MODELS
+    ]
+    assert body["available_reasoning_efforts"] == list(efforts_for(settings.zai_model))
 
 
 @pytest.mark.asyncio
@@ -127,5 +130,89 @@ async def test_stream_chat_uses_saved_model_and_effort(monkeypatch):
     body = json.loads(captured["payload"])
     assert body["model"] == "glm-5.3-flash"
     assert body["reasoning_effort"] == "low"
+    assert body["temperature"] == 0.8  # z.ai принимает произвольную temperature
+
+    await engine.dispose()
+
+
+def test_resolve_clamps_effort_to_model_levels():
+    """Сохранённый уровень, которого нет у модели, заменяется ближайшим (вверх)."""
+    model, effort = resolve_llm_settings(
+        {LLM_MODEL_KEY: "subq-savant-1.4", LLM_REASONING_KEY: "medium"}
+    )
+    assert model == "subq-savant-1.4"
+    assert effort == "high"  # medium → ближайший, при равенстве — сильнее
+
+
+def test_resolve_unknown_model_falls_back_to_env():
+    model, _ = resolve_llm_settings({LLM_MODEL_KEY: "gpt-99"})
+    assert model == settings.zai_model
+
+
+@pytest.mark.asyncio
+async def test_llm_settings_patch_effort_not_supported_by_model(client, monkeypatch):
+    """Уровень, не поддерживаемый целевой моделью, отклоняется с 400."""
+    from dataclasses import replace
+
+    import app.llm.settings as s
+
+    reduced = replace(s.get_model("subq-savant-1.4"), efforts=("low", "max"))
+    monkeypatch.setitem(s._MODELS_BY_ID, "subq-savant-1.4", reduced)
+
+    res = await client.patch(
+        "/api/admin/llm-settings",
+        headers=VALID,
+        json={"model": "subq-savant-1.4", "reasoning_effort": "high"},
+    )
+    assert res.status_code == 400
+    assert res.json()["error"] == "invalid_reasoning_effort"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_stream_chat_routes_subq_provider(monkeypatch):
+    """Для модели провайдера subq запрос уходит на SubQ endpoint с ключом SubQ."""
+    import app.llm.settings as llm_settings_module
+    from app.llm.client import stream_chat
+    from app.models import AppSetting
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    async with maker() as s:
+        s.add(AppSetting(key=LLM_MODEL_KEY, value="subq-savant-1.4"))
+        s.add(AppSetting(key=LLM_REASONING_KEY, value="high"))
+        await s.commit()
+
+    monkeypatch.setattr(llm_settings_module, "async_session", maker)
+    monkeypatch.setattr(settings, "subq_api_key", "subq-test-key")
+
+    captured: dict = {}
+
+    def capture(request: httpx.Request) -> httpx.Response:
+        captured["auth"] = request.headers.get("authorization")
+        captured["payload"] = request.read()
+        # Как у реального SubQ: финальный чанк usage с пустым choices.
+        sse = (
+            'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+            'data: {"choices":[],"usage":{"total_tokens":5}}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, text=sse)
+
+    subq_route = respx.post(f"{settings.subq_api_base}/chat/completions").mock(side_effect=capture)
+    zai_route = respx.post(f"{settings.zai_api_base}/chat/completions")
+
+    chunks = [c async for c in stream_chat([{"role": "user", "content": "привет"}], "sys")]
+    assert "".join(chunks) == "ok"
+    assert subq_route.called
+    assert not zai_route.called
+    assert captured["auth"] == "Bearer subq-test-key"
+    # SubQ принимает temperature только = 1 → параметр не передаётся
+    body = json.loads(captured["payload"])
+    assert "temperature" not in body
+    assert body["reasoning_effort"] == "high"
 
     await engine.dispose()

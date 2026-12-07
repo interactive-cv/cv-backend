@@ -23,9 +23,10 @@ from app.llm.generate_prompt import (
     parse_generate_response,
 )
 from app.llm.settings import (
-    ALLOWED_LLM_MODELS,
-    ALLOWED_REASONING_EFFORTS,
+    available_models,
+    efforts_for,
     get_llm_settings_from_session,
+    get_model,
 )
 from app.models import (
     Application,
@@ -76,6 +77,7 @@ from app.schemas.settings import (
     CvEditApplyIn,
     CvEditInstructionIn,
     CvEditPreviewOut,
+    LlmModelOut,
     LlmSettingsOut,
     LlmSettingsUpdateIn,
     SettingsOut,
@@ -2027,8 +2029,11 @@ async def get_llm_settings_view(
     return LlmSettingsOut(
         model=model,
         reasoning_effort=effort,
-        available_models=ALLOWED_LLM_MODELS,
-        available_reasoning_efforts=ALLOWED_REASONING_EFFORTS,
+        available_models=[
+            LlmModelOut(id=m.id, label=m.label, provider=m.provider)
+            for m in available_models()
+        ],
+        available_reasoning_efforts=list(efforts_for(model)),
     )
 
 
@@ -2042,19 +2047,27 @@ async def update_llm_settings(
     без перезапуска: stream_chat читает настройки при каждом вызове.
     """
     if body.model is not None:
-        if body.model not in ALLOWED_LLM_MODELS:
+        if get_model(body.model) is None:
             raise AppError(
                 "invalid_model",
-                f"Неизвестная модель: {body.model}. Доступны: {', '.join(ALLOWED_LLM_MODELS)}",
+                f"Неизвестная модель: {body.model}. "
+                f"Доступны: {', '.join(m.id for m in available_models())}",
                 400,
             )
         await set_app_setting(session, "llm_model", body.model)
     if body.reasoning_effort is not None:
-        if body.reasoning_effort not in ALLOWED_REASONING_EFFORTS:
+        # Уровень проверяется для модели, которая будет действовать после
+        # этого PATCH (новая из body или текущая из настроек).
+        if body.model is not None:
+            target_model = body.model
+        else:
+            target_model, _ = await get_llm_settings_from_session(session)
+        allowed_efforts = efforts_for(target_model)
+        if body.reasoning_effort not in allowed_efforts:
             raise AppError(
                 "invalid_reasoning_effort",
-                "Недопустимый уровень рассуждений. "
-                f"Доступны: {', '.join(ALLOWED_REASONING_EFFORTS)}",
+                f"Модель {target_model} не поддерживает уровень "
+                f"{body.reasoning_effort}. Доступны: {', '.join(allowed_efforts)}",
                 400,
             )
         await set_app_setting(session, "llm_reasoning_effort", body.reasoning_effort)

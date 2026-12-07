@@ -45,16 +45,25 @@ class SettingsUpdateIn(BaseModel):
     prompt_generate_profi: str | None = None
 
 
+class LlmModelOut(BaseModel):
+    """Модель для UI-переключателя (элемент реестра LLM_MODELS)."""
+
+    id: str
+    label: str
+    provider: str
+
+
 class LlmSettingsOut(BaseModel):
     """Эффективные настройки LLM для GET /api/admin/llm-settings.
 
     model/reasoning_effort — то, что реально используется вызовами
-    (значение из БД или дефолт); available_* — варианты для UI.
+    (значение из БД или дефолт); available_* — варианты для UI
+    (уровни рассуждений — только для текущей модели).
     """
 
     model: str
     reasoning_effort: str
-    available_models: list[str]
+    available_models: list[LlmModelOut]
     available_reasoning_efforts: list[str]
 
 

@@ -18,8 +18,8 @@ class AppSetting(Base):
     рассуждений и т.п.), управляемые отдельными контролами админки.
 
     Ключи:
-      - llm_model: модель для всех вызовов z.ai (см. ALLOWED_LLM_MODELS).
-      - llm_reasoning_effort: уровень рассуждений (см. ALLOWED_REASONING_EFFORTS).
+      - llm_model: модель для всех LLM-вызовов (см. реестр LLM_MODELS).
+      - llm_reasoning_effort: уровень рассуждений (см. efforts модели в LLM_MODELS).
     Отсутствие записи = «использовать значение по умолчанию» (env / DEFAULT_*).
     """
 
