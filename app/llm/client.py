@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 def provider_conn(model_id: str) -> tuple[str, str]:
-    """(base_url, api_key) провайдера модели.
+    """(base_url, api_key) провайдера модели для прямого вызова (без шлюза).
 
     zai (по умолчанию) и subq имеют разные эндпоинты и ключи;
     провайдер описан в реестре LLM_MODELS.
@@ -23,6 +23,14 @@ def provider_conn(model_id: str) -> tuple[str, str]:
     return settings.zai_api_base, settings.zai_api_key
 
 
+def gateway_model_id(model_id: str) -> str:
+    """Канонический id модели для llm-шлюза: provider/model (как в реестре)."""
+    model = get_model(model_id)
+    if model is not None:
+        return f"{model.provider}/{model.id}"
+    return model_id
+
+
 async def stream_chat(
     messages: list[dict],
     system: str,
@@ -31,9 +39,10 @@ async def stream_chat(
     model_override: str | None = None,
     effort_override: str | None = None,
 ) -> AsyncIterator[str]:
-    """Стримит токены ответа LLM-провайдера (OpenAI-совместимый SSE-протокол).
+    """Стримит токены ответа LLM (OpenAI-совместимый SSE-протокол).
 
-    Провайдер определяется моделью (реестр LLM_MODELS): z.ai или SubQ.
+    Маршрут задаёт модель из реестра LLM_MODELS: opencode (бесплатная
+    DeepSeek через llm-шлюз/OpenCode), zai или SubQ (напрямую или через шлюз).
 
     messages: список {role, content} — история диалога (без system).
         content — строка или список content-parts для multimodal-запроса
@@ -57,9 +66,7 @@ async def stream_chat(
         model, reasoning_effort = await get_effective_llm_settings()
         model = model_override or model
         reasoning_effort = effort_override or reasoning_effort
-    # Эндпоинт и ключ — по провайдеру итоговой модели (zai/subq).
-    base_url, api_key = provider_conn(model)
-    headers = {"Authorization": f"Bearer {api_key}"}
+    model_info = get_model(model)
     payload = {
         "model": model,
         "messages": [{"role": "system", "content": system}, *messages],
@@ -68,9 +75,25 @@ async def stream_chat(
     }
     # SubQ принимает temperature только = 1 (иначе 400 unsupported_value) —
     # для него параметр опускаем, сервер применит свой дефолт.
-    model_info = get_model(model)
     if model_info is None or model_info.provider != "subq":
         payload["temperature"] = temperature
+
+    # В Docker (прод) все модели идут через единый llm-шлюз: он сам маршрутизирует
+    # opencode/* в OpenCode server, zai/* и subq/* — напрямую в их API.
+    # Без LLM_GATEWAY_URL (локальный запуск) — прежнее прямое подключение zai/subq.
+    gateway_url = settings.llm_gateway_url.strip().rstrip("/")
+    if gateway_url:
+        base_url = gateway_url
+        headers: dict[str, str] = {}
+        payload["model"] = gateway_model_id(model)
+    else:
+        if model_info is not None and model_info.provider == "opencode":
+            raise RuntimeError(
+                "LLM_GATEWAY_URL не настроен: модель opencode/... доступна только через llm-шлюз"
+            )
+        # Эндпоинт и ключ — по провайдеру итоговой модели (zai/subq).
+        base_url, api_key = provider_conn(model)
+        headers = {"Authorization": f"Bearer {api_key}"}
 
     call_id = calls_log.log_start(source, model, reasoning_effort, temperature)
     ok = False

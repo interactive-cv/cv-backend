@@ -66,12 +66,65 @@ services:
     container_name: libera_cv_fastapi
     restart: always
     env_file: .env
+    environment:
+      # Единый LLM-шлюз (внутренняя сеть): opencode/* → OpenCode, zai/* и subq/* → напрямую.
+      - LLM_GATEWAY_URL=http://llm_gateway:8080/v1
     depends_on:
       postgres:
         condition: service_healthy
     networks: [internal]
     volumes:
       - libera_cv_artifacts:/app/artifacts
+
+  # OpenCode server: бесплатная модель opencode/deepseek-v4.1-flash-free.
+  # Наружу не публикуется, доступ только по внутренней сети с Basic-паролем.
+  opencode:
+    build: ./llm_stack/opencode
+    image: libera-cv/opencode
+    container_name: libera_llm_opencode
+    restart: always
+    environment:
+      - TZ=Europe/Moscow
+      - HOME=/root
+      - XDG_CONFIG_HOME=/config
+      - XDG_DATA_HOME=/data
+      - XDG_STATE_HOME=/state
+      - OPENCODE_PASSWORD=${OPENCODE_PASSWORD:?OPENCODE_PASSWORD must be set in .env}
+      - ZAI_API_KEY=${ZAI_API_KEY:-}
+      - SUBQ_API_KEY=${SUBQ_API_KEY:-}
+    volumes:
+      - ./llm_stack/opencode/opencode.json:/config/opencode/opencode.json:ro
+      - libera_llm_opencode_data:/data
+      - libera_llm_opencode_state:/state
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -u \"opencode:$${OPENCODE_PASSWORD}\" http://127.0.0.1:4096/api/model | grep -q 'deepseek-v4.1-flash-free'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks: [internal]
+
+  # LLM-шлюз: OpenAI-совместимый /v1/chat/completions и /v1/models для всех
+  # проектов в сети internal. Ключи провайдеров приходят из .env.
+  llm_gateway:
+    build: ./llm_stack/gateway
+    image: libera-cv/llm-gateway
+    container_name: libera_llm_gateway
+    restart: always
+    env_file: .env
+    environment:
+      - OPENCODE_URL=http://opencode:4096
+      - OPENCODE_PASSWORD=${OPENCODE_PASSWORD:?OPENCODE_PASSWORD must be set in .env}
+      - ZAI_API_BASE=${ZAI_API_BASE:-https://api.z.ai/api/coding/paas/v4}
+      - SUBQ_API_BASE=${SUBQ_API_BASE:-https://api.subq.ai/v1}
+    depends_on: [opencode]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    networks: [internal]
 
   nextjs:
     build:
@@ -97,6 +150,8 @@ volumes:
   libera_cv_le_ssl:
   libera_cv_pg_data:
   libera_cv_artifacts:
+  libera_llm_opencode_data:
+  libera_llm_opencode_state:
 
 networks:
   internal:
