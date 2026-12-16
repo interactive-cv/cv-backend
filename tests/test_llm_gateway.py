@@ -251,6 +251,17 @@ async def test_gateway_subq_passthrough_drops_temperature(gw, gw_client):
     assert res.json()["choices"][0]["message"]["content"] == "SUBQ"
 
 
+def test_gateway_subq_proxy_only_for_subq(gw, monkeypatch):
+    """VPN-прокси применяется только к SubQ, остальные провайдеры идут напрямую."""
+    monkeypatch.setattr(gw, "SUBQ_PROXY_URL", "http://vpn:8080")
+    assert gw._proxy_for("subq") == "http://vpn:8080"
+    assert gw._proxy_for("zai") is None
+    assert gw._proxy_for("opencode") is None
+
+    monkeypatch.setattr(gw, "SUBQ_PROXY_URL", "")
+    assert gw._proxy_for("subq") is None
+
+
 @pytest.mark.asyncio
 async def test_gateway_unknown_model(gw_client):
     res = await gw_client.post(

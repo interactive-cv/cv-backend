@@ -70,7 +70,8 @@ services:
     restart: always
     env_file: .env
     environment:
-      # Единый LLM-шлюз (внутренняя сеть): opencode/* → OpenCode, zai/* и subq/* → напрямую.
+      # Единый LLM-шлюз (внутренняя сеть): opencode/* → OpenCode, zai/* → Z.AI,
+      # subq/* → SubQ через VPN-сайдкар.
       - LLM_GATEWAY_URL=http://llm_gateway:8080/v1
     depends_on:
       postgres:
@@ -107,6 +108,28 @@ services:
       start_period: 30s
     networks: [internal]
 
+  # Hysteria 2-клиент для SubQ: SubQ блокирует запросы из РФ, поэтому только
+  # его трафик идёт через этот HTTP-прокси. Конфиг с ключом лежит ВНЕ репозитория:
+  # /home/deploy/libera_cv/secrets/hysteria.yaml (chmod 600), не коммитить.
+  vpn:
+    image: tobyxdd/hysteria:v2.14.1
+    container_name: libera_llm_vpn
+    restart: always
+    command: ["-c", "/etc/hysteria/config.yaml"]
+    environment:
+      - TZ=Europe/Moscow
+      - HYSTERIA_LOG_LEVEL=warn
+      - HYSTERIA_DISABLE_UPDATE_CHECK=1
+    volumes:
+      - /home/deploy/libera_cv/secrets/hysteria.yaml:/etc/hysteria/config.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8080"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks: [internal]
+
   # LLM-шлюз: OpenAI-совместимый /v1/chat/completions и /v1/models для всех
   # проектов в сети internal. Ключи провайдеров приходят из .env.
   llm_gateway:
@@ -120,7 +143,9 @@ services:
       - OPENCODE_PASSWORD=${OPENCODE_PASSWORD:?OPENCODE_PASSWORD must be set in .env}
       - ZAI_API_BASE=${ZAI_API_BASE:-https://api.z.ai/api/coding/paas/v4}
       - SUBQ_API_BASE=${SUBQ_API_BASE:-https://api.subq.ai/v1}
-    depends_on: [opencode]
+      # SubQ ходит через Hysteria 2-сайдкар vpn; остальные провайдеры — напрямую.
+      - SUBQ_PROXY_URL=${SUBQ_PROXY_URL:-http://vpn:8080}
+    depends_on: [opencode, vpn]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
       interval: 10s

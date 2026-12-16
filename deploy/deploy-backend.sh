@@ -45,10 +45,10 @@ compose build fastapi web_nginx opencode llm_gateway
 echo "== alembic upgrade (новый образ; прежний код ещё обслуживает запросы)"
 compose run --rm --no-deps -T fastapi alembic upgrade head < /dev/null
 
-echo "== up llm-стек (opencode + llm_gateway; до fastapi, т.к. новый fastapi ходит в шлюз)"
-# Если OpenCode не поднимется, деплой остановится здесь: прежний fastapi
+echo "== up llm-стек (opencode + vpn + llm_gateway; до fastapi, т.к. новый fastapi ходит в шлюз)"
+# Если OpenCode/VPN не поднимутся, деплой остановится здесь: прежний fastapi
 # продолжит работать на прямых вызовах zai/subq.
-compose up -d --no-build --wait opencode llm_gateway < /dev/null
+compose up -d --no-build --wait opencode vpn llm_gateway < /dev/null
 
 echo "== up (пересоздание изменившихся контейнеров из готовых образов)"
 compose up -d --no-build --wait --remove-orphans fastapi web_nginx < /dev/null
@@ -58,6 +58,6 @@ compose exec -T fastapi python -m app.seed
 
 echo "== health check"
 running=$(compose ps --status running -q | wc -l)
-[ "$running" -ge 6 ] || { echo "❌ running only $running/6 services"; exit 1; }
+[ "$running" -ge 7 ] || { echo "❌ running only $running/7 services"; exit 1; }
 
 echo "✅ deploy OK"
