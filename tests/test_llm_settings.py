@@ -121,16 +121,16 @@ async def test_stream_chat_uses_saved_model_and_effort(monkeypatch):
         )
         return httpx.Response(200, text=sse)
 
-    route = respx.post(f"{settings.zai_api_base}/chat/completions").mock(side_effect=capture)
+    route = respx.post(f"{settings.llm_gateway_url}/chat/completions").mock(side_effect=capture)
 
     chunks = [c async for c in stream_chat([{"role": "user", "content": "привет"}], "sys")]
     assert route.called
     assert "".join(chunks) == "ok"
 
     body = json.loads(captured["payload"])
-    assert body["model"] == "glm-5.3-flash"
+    assert body["model"] == "zai/glm-5.3-flash"  # канонический id для шлюза
     assert body["reasoning_effort"] == "low"
-    assert body["temperature"] == 0.8  # z.ai принимает произвольную temperature
+    assert body["temperature"] == 0.8  # шлюз сам решает, что передавать провайдеру
 
     await engine.dispose()
 
@@ -144,8 +144,14 @@ def test_resolve_clamps_effort_to_model_levels():
     assert effort == "high"  # medium → ближайший, при равенстве — сильнее
 
 
-def test_resolve_unknown_model_falls_back_to_env():
+def test_resolve_unknown_model_passes_through():
+    """Модель, известная только шлюзу (каталог /v1/models), не отбрасывается."""
     model, _ = resolve_llm_settings({LLM_MODEL_KEY: "gpt-99"})
+    assert model == "gpt-99"
+
+
+def test_resolve_empty_model_falls_back_to_default():
+    model, _ = resolve_llm_settings({})
     assert model == settings.zai_model
 
 
@@ -170,8 +176,8 @@ async def test_llm_settings_patch_effort_not_supported_by_model(client, monkeypa
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_stream_chat_routes_subq_provider(monkeypatch):
-    """Для модели провайдера subq запрос уходит на SubQ endpoint с ключом SubQ."""
+async def test_stream_chat_routes_subq_model_through_gateway(monkeypatch):
+    """SubQ-модель уходит в шлюз каноническим id; ключей провайдера у проекта нет."""
     import app.llm.settings as llm_settings_module
     from app.llm.client import stream_chat
     from app.models import AppSetting
@@ -187,7 +193,6 @@ async def test_stream_chat_routes_subq_provider(monkeypatch):
         await s.commit()
 
     monkeypatch.setattr(llm_settings_module, "async_session", maker)
-    monkeypatch.setattr(settings, "subq_api_key", "subq-test-key")
 
     captured: dict = {}
 
@@ -202,17 +207,39 @@ async def test_stream_chat_routes_subq_provider(monkeypatch):
         )
         return httpx.Response(200, text=sse)
 
-    subq_route = respx.post(f"{settings.subq_api_base}/chat/completions").mock(side_effect=capture)
-    zai_route = respx.post(f"{settings.zai_api_base}/chat/completions")
+    route = respx.post(f"{settings.llm_gateway_url}/chat/completions").mock(side_effect=capture)
 
     chunks = [c async for c in stream_chat([{"role": "user", "content": "привет"}], "sys")]
     assert "".join(chunks) == "ok"
-    assert subq_route.called
-    assert not zai_route.called
-    assert captured["auth"] == "Bearer subq-test-key"
-    # SubQ принимает temperature только = 1 → параметр не передаётся
+    assert route.called
+    # Без LLM_GATEWAY_TOKEN авторизация не отправляется: ключи живут у шлюза.
+    assert captured["auth"] is None
     body = json.loads(captured["payload"])
-    assert "temperature" not in body
+    assert body["model"] == "subq/subq-savant-1.4"
     assert body["reasoning_effort"] == "high"
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_llm_settings_get_uses_gateway_catalog(client):
+    """Каталог шлюза (GET /v1/models) определяет available_models в админке."""
+    respx.get(f"{settings.llm_gateway_url}/models").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {"id": "zai/glm-5.4"},
+                    {"id": "subq/subq-savant-latest"},  # нет в реестре
+                ],
+            },
+        )
+    )
+    res = await client.get("/api/admin/llm-settings", headers=VALID)
+    assert res.status_code == 200
+    ids = [m["id"] for m in res.json()["available_models"]]
+    assert ids == ["glm-5.4", "subq-savant-latest"]
+    # Неизвестная реестру модель шлюза получает дефолтные уровни
+    assert res.json()["available_reasoning_efforts"] == list(efforts_for(settings.zai_model))

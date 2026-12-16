@@ -309,11 +309,9 @@ async def test_backend_stream_chat_routes_through_gateway(monkeypatch):
         return httpx.Response(200, text=sse)
 
     route = respx.post("http://gateway.test/v1/chat/completions").mock(side_effect=capture)
-    zai_route = respx.post(f"{settings.zai_api_base}/chat/completions")
     chunks = [c async for c in stream_chat([{"role": "user", "content": "привет"}], "sys")]
     assert "".join(chunks) == "gw"
     assert route.called
-    assert not zai_route.called
     # Ключи провайдеров остаются в шлюзе, cv-backend их не отправляет.
     assert captured["auth"] is None
     body = captured["payload"]

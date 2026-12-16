@@ -11,14 +11,13 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost:3000"
     contacts_fallback: str = ""
     site_url: str = "https://cv.example.com"
-    zai_api_key: str = ""
-    zai_api_base: str = "https://api.z.ai/api/coding/paas/v4"
-    zai_model: str = "glm-5.4"
-    subq_api_key: str = ""
-    subq_api_base: str = "https://api.subq.ai/v1"
-    # LLM-шлюз (Docker-сеть, http://llm_gateway:8080/v1). Пусто — локальный
-    # запуск без шлюза: zai/subq идут напрямую, opencode-модели недоступны.
-    llm_gateway_url: str = ""
+    zai_model: str = "glm-5.4"  # дефолтная модель реестра (не привязка к провайдеру zai)
+    # LLM-шлюз: ВСЕ LLM-вызовы проекта идут через него (OpenAI-совместимый API).
+    # Ключи провайдеров живут только у шлюза (llm_stack), не в проекте.
+    # В Docker-сети прода шлюз доступен по имени сервиса.
+    llm_gateway_url: str = "http://llm_gateway:8080/v1"
+    # Необязательный Bearer-токен шлюза (LLM_GATEWAY_TOKEN); пусто — без авторизации.
+    llm_gateway_token: str = ""
     chat_rate_per_hour: int = 50
     chat_rate_per_day: int = 300
     artifact_max_size_mb: int = 100

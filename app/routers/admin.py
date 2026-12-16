@@ -23,10 +23,10 @@ from app.llm.generate_prompt import (
     parse_generate_response,
 )
 from app.llm.settings import (
-    available_models,
-    efforts_for,
+    catalog_models,
+    efforts_in_catalog,
+    fetch_gateway_model_ids,
     get_llm_settings_from_session,
-    get_model,
 )
 from app.models import (
     Application,
@@ -2024,16 +2024,20 @@ async def list_instructions(
 async def get_llm_settings_view(
     session: AsyncSession = Depends(get_session),
 ) -> LlmSettingsOut:
-    """Эффективные настройки LLM (то, что реально используют вызовы)."""
+    """Эффективные настройки LLM (то, что реально используют вызовы).
+
+    Каталог моделей берётся из llm-шлюза (GET /v1/models); если шлюз
+    недоступен — статический реестр.
+    """
     model, effort = await get_llm_settings_from_session(session)
+    catalog = catalog_models(await fetch_gateway_model_ids())
     return LlmSettingsOut(
         model=model,
         reasoning_effort=effort,
         available_models=[
-            LlmModelOut(id=m.id, label=m.label, provider=m.provider)
-            for m in available_models()
+            LlmModelOut(id=m.id, label=m.label, provider=m.provider) for m in catalog
         ],
-        available_reasoning_efforts=list(efforts_for(model)),
+        available_reasoning_efforts=list(efforts_in_catalog(catalog, model)),
     )
 
 
@@ -2046,12 +2050,16 @@ async def update_llm_settings(
     LLM-вызовам (генерация откликов, диалоги, ассистент, HR-чат) сразу,
     без перезапуска: stream_chat читает настройки при каждом вызове.
     """
+    if body.model is None and body.reasoning_effort is None:
+        return await get_llm_settings_view(session)
+    # Каталог шлюза — источник истины по доступным моделям (fallback: реестр).
+    catalog = catalog_models(await fetch_gateway_model_ids())
     if body.model is not None:
-        if get_model(body.model) is None:
+        if not any(m.id == body.model for m in catalog):
             raise AppError(
                 "invalid_model",
                 f"Неизвестная модель: {body.model}. "
-                f"Доступны: {', '.join(m.id for m in available_models())}",
+                f"Доступны: {', '.join(m.id for m in catalog)}",
                 400,
             )
         await set_app_setting(session, "llm_model", body.model)
@@ -2062,7 +2070,7 @@ async def update_llm_settings(
             target_model = body.model
         else:
             target_model, _ = await get_llm_settings_from_session(session)
-        allowed_efforts = efforts_for(target_model)
+        allowed_efforts = efforts_in_catalog(catalog, target_model)
         if body.reasoning_effort not in allowed_efforts:
             raise AppError(
                 "invalid_reasoning_effort",

@@ -148,7 +148,7 @@ async def test_admin_generate_cv(client, session):
         'data: {"choices":[{"delta":{"content":"===COVER===\\n# Cover"}}]}\n\n'
         'data: [DONE]\n\n'
     )
-    respx.post(f"{settings.zai_api_base}/chat/completions").mock(
+    respx.post(f"{settings.llm_gateway_url}/chat/completions").mock(
         return_value=httpx.Response(200, text=sse)
     )
     res = await client.post(
