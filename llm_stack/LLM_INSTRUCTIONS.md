@@ -34,8 +34,14 @@ OpenAI-совместимому API:
 | `opencode/deepseek-v4.1-flash-free` | DeepSeek V4.1 Flash Free (бесплатно) | через `opencode` (`generate/text`) |
 | `zai/glm-5.4` | GLM 5.4 | напрямую в Z.AI API |
 | `zai/glm-5.3-flash` | GLM 5.3 Flash | напрямую в Z.AI API |
-| `subq/subq-savant-1.4` | SubQ Savant 1.4 | напрямую в SubQ API |
-| `subq/subq-savant-latest` | SubQ Savant latest | напрямую в SubQ API |
+| `subq/subq-savant-1.4` | SubQ Savant 1.4 | напрямую в SubQ API ⚠️ |
+| `subq/subq-savant-latest` | SubQ Savant latest | напрямую в SubQ API ⚠️ |
+
+⚠️ **SubQ с VPS недоступен**: SubQ блокирует запросы из РФ (HTTP 403 с пустым
+телом), а на сервере нет VPN. Ключ в `.env` валиден, но маршруты `subq/*` с
+VPS не работают, пока не появится VPN/прокси или SubQ не разрешит регион.
+Подключение к VPN на сервере — инфраструктурное решение владельца, без
+разрешения его не делать. Используйте `zai/*` или `opencode/*`.
 
 Можно передавать и короткие имена без префикса (`deepseek-v4.1-flash-free`,
 `glm-5.4`, `glm-5.3-flash`, `subq-savant-1.4`) — шлюз развернёт их в
@@ -126,8 +132,11 @@ networks:
 - **Стриминг**: `generate/text` нестриминговый. Шлюз отдаёт корректный
   OpenAI-совместимый SSE, но весь текст приходит одним `delta`-чанком после
   завершения генерации. Время до первого токена = время полной генерации.
-- Бесплатный тариф OpenCode имеет лимиты (429 `rate_limit` с `retryAfterMs`).
-  При 429 шлюз возвращает `429` и текст ошибки провайдера — клиент должен
+- Бесплатный тариф OpenCode имеет лимиты: OpenCode отдаёт ошибку провайдера
+  как HTTP 502 (`ProviderRequestError` с внутренним `status: 429` и
+  `retryAfterMs`). Шлюз разворачивает её в настоящий `429` с
+  `error.type="rate_limit_error"`, `error.code="rate_limit"` и заголовком
+  `Retry-After` (в секундах, если `retryAfterMs` передан) — клиент должен
   уметь деградировать/повторить позже.
 
 ### `zai/*` и `subq/*` (платные, напрямую)

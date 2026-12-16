@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import os
 import time
 import uuid
@@ -77,26 +78,32 @@ class GatewayError(Exception):
         *,
         error_type: str = "invalid_request_error",
         code: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
         self.error_type = error_type
         self.code = code
+        self.headers = headers or {}
 
 
 @app.exception_handler(GatewayError)
 async def _gateway_error_handler(_: Request, exc: GatewayError) -> JSONResponse:
-    return _error_response(exc.status, exc.message, exc.error_type, exc.code)
+    return _error_response(exc.status, exc.message, exc.error_type, exc.code, exc.headers)
 
 
 def _error_response(
-    status: int, message: str, error_type: str = "api_error", code: str | None = None
+    status: int,
+    message: str,
+    error_type: str = "api_error",
+    code: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     body: dict[str, Any] = {"error": {"message": message, "type": error_type}}
     if code:
         body["error"]["code"] = code
-    return JSONResponse(status_code=status, content=body)
+    return JSONResponse(status_code=status, content=body, headers=headers or None)
 
 
 def _check_auth(request: Request) -> None:
@@ -239,8 +246,33 @@ async def _call_opencode(
                 await asyncio.sleep(1.5)
                 continue
             message = str(err.get("message") or resp.text[:500] or "OpenCode request failed")
-            if resp.status_code == 429:
-                raise GatewayError(429, message, error_type="rate_limit_error", code="rate_limit")
+            # Ошибку лимита провайдера OpenCode заворачивает в HTTP 502 с телом
+            # ProviderRequestError: {"status": 429, "retryAfterMs": ...}. Разворачиваем
+            # обратно в 429 и пробрасываем Retry-After (в секундах), чтобы клиенты
+            # корректно обрабатывали rate limit.
+            inner_status = err.get("status")
+            retry_after_ms = err.get("retryAfterMs", err.get("retry_after_ms"))
+            is_rate_limit = (
+                resp.status_code == 429
+                or inner_status == 429
+                or err.get("reason") == "rate_limit"
+            )
+            if is_rate_limit:
+                rate_headers: dict[str, str] = {}
+                valid_retry = (
+                    isinstance(retry_after_ms, (int, float))
+                    and not isinstance(retry_after_ms, bool)
+                    and retry_after_ms > 0
+                )
+                if valid_retry:
+                    rate_headers["Retry-After"] = str(max(1, math.ceil(retry_after_ms / 1000)))
+                raise GatewayError(
+                    429,
+                    message,
+                    error_type="rate_limit_error",
+                    code="rate_limit",
+                    headers=rate_headers,
+                )
             if resp.status_code == 400:
                 raise GatewayError(400, message, error_type="invalid_request_error")
             if resp.status_code == 404:
@@ -348,10 +380,14 @@ async def _proxy_paid(
                 resp = await client.post(url, headers=headers, json=payload)
             except httpx.HTTPError as exc:
                 raise GatewayError(502, f"Upstream request failed: {exc}", code="upstream_error") from exc
+        extra_headers: dict[str, str] = {}
+        if "retry-after" in resp.headers:
+            extra_headers["Retry-After"] = resp.headers["retry-after"]
         return Response(
             content=resp.content,
             status_code=resp.status_code,
             media_type=resp.headers.get("content-type", "application/json"),
+            headers=extra_headers or None,
         )
 
     client = httpx.AsyncClient(timeout=timeout)
@@ -365,9 +401,17 @@ async def _proxy_paid(
         content = await resp.aread()
         status = resp.status_code
         media_type = resp.headers.get("content-type", "application/json")
+        extra_headers: dict[str, str] = {}
+        if "retry-after" in resp.headers:
+            extra_headers["Retry-After"] = resp.headers["retry-after"]
         await resp.aclose()
         await client.aclose()
-        return Response(content=content, status_code=status, media_type=media_type)
+        return Response(
+            content=content,
+            status_code=status,
+            media_type=media_type,
+            headers=extra_headers or None,
+        )
 
     async def relay() -> AsyncIterator[bytes]:
         try:

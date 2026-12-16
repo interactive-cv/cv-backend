@@ -6,6 +6,8 @@
 
 - `opencode/*` → `opencode serve` (stateless `generate/text`, без harness-контекста);
 - `zai/*`, `subq/*` → напрямую в API провайдеров по ключам из `.env`.
+  SubQ блокирует запросы из РФ (403), а VPN на VPS нет — маршруты `subq/*`
+  с сервера не работают (см. `LLM_INSTRUCTIONS.md`).
 
 Инструкция для LLM/ассистентов других проектов:
 [`LLM_INSTRUCTIONS.md`](LLM_INSTRUCTIONS.md).
