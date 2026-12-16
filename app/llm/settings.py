@@ -39,7 +39,7 @@ class LLMModel:
     """
 
     id: str
-    provider: str  # "zai" | "subq"
+    provider: str  # "zai" | "subq" | "opencode"
     label: str  # короткая подпись для переключателя
     efforts: tuple[str, ...] = ("low", "high", "max")
     context_window: int | None = None
@@ -50,6 +50,14 @@ class LLMModel:
 
 # Доступные модели (переключатель в админке; пополняется по мере появления).
 LLM_MODELS: list[LLMModel] = [
+    LLMModel(
+        id="deepseek-v4.1-flash-free",
+        provider="opencode",
+        label="DeepSeek Free",
+        efforts=("low", "high", "max"),
+        context_window=200_000,
+        max_output_tokens=32_000,
+    ),
     LLMModel(id="glm-5.4", provider="zai", label="GLM 5.4"),
     LLMModel(id="glm-5.3-flash", provider="zai", label="GLM Flash"),
     LLMModel(

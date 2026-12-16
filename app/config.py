@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     zai_model: str = "glm-5.4"
     subq_api_key: str = ""
     subq_api_base: str = "https://api.subq.ai/v1"
+    # LLM-шлюз (Docker-сеть, http://llm_gateway:8080/v1). Пусто — локальный
+    # запуск без шлюза: zai/subq идут напрямую, opencode-модели недоступны.
+    llm_gateway_url: str = ""
     chat_rate_per_hour: int = 50
     chat_rate_per_day: int = 300
     artifact_max_size_mb: int = 100

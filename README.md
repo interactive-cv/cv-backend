@@ -85,6 +85,7 @@ tests/           67 тестов (unit на in-memory SQLite + e2e против 
 
 - **nginx-ssl** (собственный образ на `nginx:alpine` + certbot) терминирует TLS и раздаёт статику, сертификаты Let's Encrypt получает и продлевает автоматически
 - **FastAPI**, **Next.js** и **PostgreSQL** — в изолированной docker-сети
+- **OpenCode server + LLM-шлюз** (`llm_stack/`) — общий OpenAI-совместимый шлюз для pet-проектов: бесплатная `deepseek-v4.1-flash-free` через OpenCode, `glm-5.4`/`glm-5.3-flash` и SubQ напрямую; подключение и инструкция для LLM — `llm_stack/LLM_INSTRUCTIONS.md`
 - Весь стек описан в `docker-compose.prod.yml`, обновление — одной командой `bash deploy.sh` (rsync + пересборка образов + миграции Alembic + seed)
 
 Все персональные данные (имя, контакты, проекты, домен, ключ LLM) выносятся в `seed_data/` и `.env` — поэтому чужое CV разворачивается заменой контента без правки кода. Репозиторий фронтенда: [cv-frontend](https://github.com/interactive-cv/cv-frontend).
