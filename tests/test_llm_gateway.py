@@ -128,6 +128,41 @@ async def test_gateway_opencode_stream_emits_sse(gw_client):
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_gateway_opencode_unwraps_provider_429(gw_client):
+    """OpenCode отдаёт лимит провайдера как HTTP 502 ProviderRequestError.
+
+    Шлюз должен развернуть внутренний status=429 в настоящий 429 с Retry-After.
+    """
+    respx.post("http://opencode.test/api/experimental/generate/text").mock(
+        return_value=httpx.Response(
+            502,
+            json={
+                "_tag": "ProviderRequestError",
+                "providerID": "opencode",
+                "reason": "rate_limit",
+                "status": 429,
+                "retryAfterMs": 4405000,
+                "message": "Free usage limit reached. Subscribe to OpenCode Go.",
+            },
+        )
+    )
+    res = await gw_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "opencode/deepseek-v4.1-flash-free",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert res.status_code == 429
+    err = res.json()["error"]
+    assert err["type"] == "rate_limit_error"
+    assert err["code"] == "rate_limit"
+    assert "Free usage limit reached" in err["message"]
+    assert res.headers["retry-after"] == "4405"
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_gateway_opencode_rejects_images(gw, gw_client):
     route = respx.post("http://opencode.test/api/experimental/generate/text")
     res = await gw_client.post(
