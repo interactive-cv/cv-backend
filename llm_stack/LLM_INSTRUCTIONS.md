@@ -34,14 +34,14 @@ OpenAI-совместимому API:
 | `opencode/deepseek-v4.1-flash-free` | DeepSeek V4.1 Flash Free (бесплатно) | через `opencode` (`generate/text`) |
 | `zai/glm-5.4` | GLM 5.4 | напрямую в Z.AI API |
 | `zai/glm-5.3-flash` | GLM 5.3 Flash | напрямую в Z.AI API |
-| `subq/subq-savant-1.4` | SubQ Savant 1.4 | напрямую в SubQ API ⚠️ |
-| `subq/subq-savant-latest` | SubQ Savant latest | напрямую в SubQ API ⚠️ |
+| `subq/subq-savant-1.4` | SubQ Savant 1.4 | SubQ через VPN-сайдкар `vpn` |
+| `subq/subq-savant-latest` | SubQ Savant latest | SubQ через VPN-сайдкар `vpn` |
 
-⚠️ **SubQ с VPS недоступен**: SubQ блокирует запросы из РФ (HTTP 403 с пустым
-телом), а на сервере нет VPN. Ключ в `.env` валиден, но маршруты `subq/*` с
-VPS не работают, пока не появится VPN/прокси или SubQ не разрешит регион.
-Подключение к VPN на сервере — инфраструктурное решение владельца, без
-разрешения его не делать. Используйте `zai/*` или `opencode/*`.
+SubQ блокирует запросы из РФ (HTTP 403 с пустым телом), поэтому его трафик идёт
+через HTTP-прокси контейнера `vpn` (Hysteria 2, ключ владельца). Через VPN идёт
+**только** SubQ: остальные маршруты шлюза ходят напрямую. Если `vpn` не
+работает, `subq/*` вернёт 403/502, остальные модели продолжат работать. Не
+отключайте прокси для SubQ и не перекладывайте его трафик на другие сервисы.
 
 Можно передавать и короткие имена без префикса (`deepseek-v4.1-flash-free`,
 `glm-5.4`, `glm-5.3-flash`, `subq-savant-1.4`) — шлюз развернёт их в
@@ -139,9 +139,10 @@ networks:
   `Retry-After` (в секундах, если `retryAfterMs` передан) — клиент должен
   уметь деградировать/повторить позже.
 
-### `zai/*` и `subq/*` (платные, напрямую)
+### `zai/*` и `subq/*` (платные)
 
-- Шлюз проксирует запрос напрямую в API провайдера со своим ключом из `.env`.
+- Шлюз проксирует запрос в API провайдера со своим ключом из `.env`: `zai/*`
+  напрямую, `subq/*` через HTTP-прокси `vpn` (Hysteria 2) из-за геоблокировки РФ.
 - Проксируются: `messages`, `stream`, `temperature` (кроме SubQ — он принимает
   только `1`, поэтому температура для SubQ опускается), `reasoning_effort`,
   `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `presence_penalty`,
@@ -199,8 +200,11 @@ networks:
 
 - `opencode`: `OPENCODE_PASSWORD`, `ZAI_API_KEY`, `SUBQ_API_KEY`;
 - `llm_gateway`: `OPENCODE_URL`, `OPENCODE_PASSWORD`, `ZAI_API_KEY`,
-  `ZAI_API_BASE`, `SUBQ_API_KEY`, `SUBQ_API_BASE`, опционально
-  `LLM_GATEWAY_TOKEN` (если задан — требовать `Authorization: Bearer <токен>`).
+  `ZAI_API_BASE`, `SUBQ_API_KEY`, `SUBQ_API_BASE`,
+  `SUBQ_PROXY_URL` (по умолчанию `http://vpn:8080`), опционально
+  `LLM_GATEWAY_TOKEN` (если задан — требовать `Authorization: Bearer <токен>`);
+- `vpn`: конфиг Hysteria 2 в `/home/deploy/libera_cv/secrets/hysteria.yaml`
+  (вне git, `chmod 600`; содержит ключ владельца).
 
 ## Диагностика на VPS
 
@@ -209,6 +213,7 @@ cd /home/deploy/libera_cv/cv-backend
 docker compose -f docker-compose.prod.yml ps
 docker logs --tail=50 libera_llm_gateway
 docker logs --tail=50 libera_llm_opencode
+docker logs --tail=50 libera_llm_vpn
 
 # health изнутри контейнера (порты наружу не опубликованы)
 docker exec libera_llm_gateway python -c \

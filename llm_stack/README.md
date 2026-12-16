@@ -5,9 +5,9 @@
 и тонкий OpenAI-совместимый шлюз, который маршрутизирует:
 
 - `opencode/*` → `opencode serve` (stateless `generate/text`, без harness-контекста);
-- `zai/*`, `subq/*` → напрямую в API провайдеров по ключам из `.env`.
-  SubQ блокирует запросы из РФ (403), а VPN на VPS нет — маршруты `subq/*`
-  с сервера не работают (см. `LLM_INSTRUCTIONS.md`).
+- `zai/*` → напрямую в Z.AI API по ключу из `.env`;
+- `subq/*` → в SubQ API через HTTP-прокси сайдкара `vpn` (Hysteria 2): SubQ
+  блокирует запросы из РФ. Через VPN идёт только трафик SubQ.
 
 Инструкция для LLM/ассистентов других проектов:
 [`LLM_INSTRUCTIONS.md`](LLM_INSTRUCTIONS.md).
@@ -26,16 +26,22 @@ llm_stack/
 └── README.md
 ```
 
-Сервисы `opencode` и `llm_gateway` добавлены в `docker-compose.prod.yml`
+Сервисы `opencode`, `vpn` и `llm_gateway` добавлены в `docker-compose.prod.yml`
 (сеть `internal`, порты наружу не публикуются):
 
 - `opencode` (`libera_llm_opencode`) — `http://opencode:4096`, Basic auth
   `opencode:<OPENCODE_PASSWORD>`, рабочая директория `/workspace` пустая,
   тома `libera_llm_opencode_data` (`/data`) и `libera_llm_opencode_state`
   (`/state`), конфиг bind-mount `llm_stack/opencode/opencode.json` → `/config/opencode/opencode.json:ro`.
+- `vpn` (`libera_llm_vpn`) — Hysteria 2-клиент `tobyxdd/hysteria:v2.14.1`,
+  HTTP-прокси `http://vpn:8080`. Конфиг с ключом владельца лежит **вне
+  репозитория**: `/home/deploy/libera_cv/secrets/hysteria.yaml` (`chmod 600`),
+  монтируется в контейнер read-only. Ключ собран из Happ (snicklefritz → serbia);
+  при его смене обновить файл и `docker compose ... restart vpn`.
 - `llm_gateway` (`libera_llm_gateway`) — `http://llm_gateway:8080/v1`,
   `env_file: .env` (ключи `ZAI_API_KEY`, `SUBQ_API_KEY`, `ZAI_API_BASE`,
-  `SUBQ_API_BASE`), плюс `OPENCODE_URL`/`OPENCODE_PASSWORD`.
+  `SUBQ_API_BASE`), плюс `OPENCODE_URL`/`OPENCODE_PASSWORD` и
+  `SUBQ_PROXY_URL` (по умолчанию `http://vpn:8080`, используется только для SubQ).
 - `fastapi` получает `LLM_GATEWAY_URL=http://llm_gateway:8080/v1` — все вызовы
   `stream_chat` идут через шлюз; модель `deepseek-v4.1-flash-free` (DeepSeek Free)
   доступна в переключателе админки.
@@ -72,7 +78,7 @@ OpenAI SSE одним чанком. У `zai/*` и `subq/*` стриминг на
 
    ```bash
    cd /home/deploy/libera_cv/cv-backend
-   docker compose -f docker-compose.prod.yml up -d --build opencode llm_gateway fastapi
+   docker compose -f docker-compose.prod.yml up -d --build opencode vpn llm_gateway fastapi
    ```
 
    `docker compose config -q` должен проходить без ошибок.
@@ -81,6 +87,7 @@ OpenAI SSE одним чанком. У `zai/*` и `subq/*` стриминг на
    ```bash
    docker compose -f docker-compose.prod.yml ps
    docker logs --tail=50 libera_llm_opencode
+   docker logs --tail=50 libera_llm_vpn
    docker logs --tail=50 libera_llm_gateway
    docker exec libera_llm_gateway python -c \
      "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5).read().decode())"
@@ -112,8 +119,15 @@ cd ../..   # cv-backend
   (`--version <x.y.z>`), затем `docker compose ... up -d --build opencode`.
   Проверить, что `generate/text` по-прежнему не добавляет контекст.
 - Бесплатная модель: лимиты/условия OpenCode могут меняться; при 429 шлюз
-  возвращает ошибку, а `interactive-cv` деградирует по своему обычному
-  механизму.
+  возвращает ошибку с `Retry-After`, а `interactive-cv` деградирует по своему
+  обычному механизму.
+- SubQ доступен только через `vpn` (Hysteria 2). Если прокси лежит, `subq/*`
+  вернёт ошибку, остальные модели продолжат работать. Проверка прокси:
+
+  ```bash
+  docker exec libera_llm_gateway python -c \
+    "import httpx; print(httpx.Client(proxy='http://vpn:8080', timeout=30).get('https://api.subq.ai/v1/models').status_code)"
+  ```
 - Тома OpenCode (`libera_llm_opencode_data`, `libera_llm_opencode_state`)
   переживают пересоздание контейнера; их можно удалить для чистого старта
   (сессии/кеш каталога моделей).

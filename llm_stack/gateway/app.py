@@ -40,6 +40,8 @@ ZAI_API_BASE = _env("ZAI_API_BASE", "https://api.z.ai/api/coding/paas/v4")
 ZAI_API_KEY = os.environ.get("ZAI_API_KEY", "").strip()
 SUBQ_API_BASE = _env("SUBQ_API_BASE", "https://api.subq.ai/v1")
 SUBQ_API_KEY = os.environ.get("SUBQ_API_KEY", "").strip()
+# HTTP-прокси (Hysteria 2, сайдкар vpn) только для SubQ: SubQ блокирует РФ.
+SUBQ_PROXY_URL = _env("SUBQ_PROXY_URL")
 
 # Необязательный токен для вызовов шлюза (если задан — требуется Bearer).
 GATEWAY_TOKEN = os.environ.get("LLM_GATEWAY_TOKEN", "").strip()
@@ -329,6 +331,13 @@ def _opencode_response(model: str, text: str, stream: bool) -> Response:
 # ---------------------------------------------------------------------------
 
 
+def _proxy_for(provider: str) -> str | None:
+    """Прокси только для SubQ (геоблокировка РФ); остальные маршруты — напрямую."""
+    if provider == "subq" and SUBQ_PROXY_URL:
+        return SUBQ_PROXY_URL
+    return None
+
+
 def _paid_conn(provider: str) -> tuple[str, str]:
     if provider == "zai":
         return ZAI_API_BASE, ZAI_API_KEY
@@ -373,9 +382,10 @@ async def _proxy_paid(
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     url = f"{base_url}/chat/completions"
     timeout = httpx.Timeout(connect=10, read=300, write=30, pool=10)
+    proxy = _proxy_for(provider)
 
     if not stream:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, proxy=proxy) as client:
             try:
                 resp = await client.post(url, headers=headers, json=payload)
             except httpx.HTTPError as exc:
@@ -390,7 +400,7 @@ async def _proxy_paid(
             headers=extra_headers or None,
         )
 
-    client = httpx.AsyncClient(timeout=timeout)
+    client = httpx.AsyncClient(timeout=timeout, proxy=proxy)
     try:
         request = client.build_request("POST", url, headers=headers, json=payload)
         resp = await client.send(request, stream=True)
@@ -442,6 +452,7 @@ async def healthz() -> dict[str, Any]:
             "zai": bool(ZAI_API_KEY),
             "subq": bool(SUBQ_API_KEY),
         },
+        "subq_proxy": bool(SUBQ_PROXY_URL),
     }
 
 
