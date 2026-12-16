@@ -56,23 +56,24 @@ OpenAI SSE одним чанком. У `zai/*` и `subq/*` стриминг на
 
 ## Деплой (после согласования с владельцем!)
 
-1. **Перед деплоем сверить compose на сервере**: в
-   `/home/deploy/libera_cv/cv-backend/docker-compose.prod.yml` есть ручные
-   правки car-ai (`service_car.conf`, mount `/home/deploy/car-ai/landing`),
-   которых нет в репозитории. Их нужно перенести в репозиторий до деплоя,
-   иначе rsync/compose их снесут.
-2. В `/home/deploy/libera_cv/cv-backend/.env` добавить
-   `OPENCODE_PASSWORD` (например, `openssl rand -hex 32`). Ключи `ZAI_API_KEY`,
+1. Правки car-ai (`nginx_ssl/conf/service_car.conf` и его монтирование +
+   `/home/deploy/car-ai/landing` в `docker-compose.prod.yml`) перенесены в
+   репозиторий 16.12.2026, поэтому `rsync --delete` при деплое их больше не
+   сносит. При ручных правках на сервере — не забывайте переносить их в
+   репозиторий.
+2. В `/home/deploy/libera_cv/cv-backend/.env` должен быть
+   `OPENCODE_PASSWORD` (`openssl rand -hex 32`). Ключи `ZAI_API_KEY`,
    `SUBQ_API_KEY` и их base URL там уже есть.
-3. Собрать и поднять сервисы:
+3. Собрать и поднять сервисы (штатный деплой `cv-backend`: merge в `master`
+   запускает GitHub Actions → `deploy/deploy-backend.sh`, который собирает и
+   поднимает `opencode`/`llm_gateway` до переключения `fastapi`). Вручную:
 
    ```bash
    cd /home/deploy/libera_cv/cv-backend
    docker compose -f docker-compose.prod.yml up -d --build opencode llm_gateway fastapi
    ```
 
-   (или штатным деплоем `cv-backend`; `docker compose config -q` должен
-   проходить без ошибок).
+   `docker compose config -q` должен проходить без ошибок.
 4. Проверить:
 
    ```bash

@@ -22,6 +22,9 @@ services:
       # АрбитрРадар: vhost arbitr.libera.pro (сайт + API за этим же nginx)
       - ./nginx_ssl/conf/service_arbitr.conf:/etc/nginx/service_arbitr.conf
       - ./nginx_ssl/conf/service_libera.conf:/etc/nginx/service_libera.conf
+      # car-ai: лендинг и API демо-бота (см. car-ai/deploy/vps/service_car.conf)
+      - ./nginx_ssl/conf/service_car.conf:/etc/nginx/service_car.conf
+      - /home/deploy/car-ai/landing:/usr/share/nginx/car:ro
       - /home/deploy/libera/site:/usr/share/nginx/libera:ro
       - /home/deploy/med/site:/usr/share/nginx/med:ro
     environment:
