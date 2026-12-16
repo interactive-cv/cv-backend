@@ -17,6 +17,7 @@ id, провайдер (zai/subq), подпись для UI, поддержив�
 import logging
 from dataclasses import dataclass
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -93,7 +94,59 @@ def get_model(model_id: str) -> LLMModel | None:
 
 def available_models() -> list[LLMModel]:
     """Все модели реестра (порядок = порядок в UI-переключателе)."""
-    return LLM_MODELS
+    return list(_MODELS_BY_ID.values())
+
+
+async def fetch_gateway_model_ids(timeout: float = 3.0) -> list[str] | None:
+    """Каталог моделей llm-шлюза (GET /v1/models): канонические provider/model.
+
+    None — шлюз не настроен или недоступен: вызывающий откатывается на реестр.
+    """
+    url = settings.llm_gateway_url.strip().rstrip("/")
+    if not url:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(f"{url}/models")
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception:
+        logger.warning("Каталог моделей llm-шлюза недоступен", exc_info=True)
+        return None
+    return [m["id"] for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+
+
+def catalog_models(gateway_ids: list[str] | None) -> list[LLMModel]:
+    """Модели для UI-переключателя: каталог шлюза + метаданные реестра.
+
+    Модель шлюза, которой нет в реестре, включается с дефолтными метаданными
+    (label = канонический id, уровни low/high/max) — новая модель в шлюзе
+    сразу видна в админке. Шлюз недоступен (None) — статический реестр.
+    """
+    if not gateway_ids:
+        return available_models()
+    out: list[LLMModel] = []
+    seen: set[str] = set()
+    for gid in gateway_ids:
+        reg_id = gid.split("/", 1)[1] if "/" in gid else gid
+        if reg_id in seen:
+            continue
+        seen.add(reg_id)
+        known = _MODELS_BY_ID.get(reg_id)
+        if known is not None:
+            out.append(known)
+        else:
+            provider = gid.split("/", 1)[0] if "/" in gid else ""
+            out.append(LLMModel(id=reg_id, provider=provider, label=gid))
+    return out
+
+
+def efforts_in_catalog(catalog: list[LLMModel], model_id: str) -> tuple[str, ...]:
+    """Уровни рассуждений модели из каталога (fallback — реестр, затем дефолт)."""
+    for m in catalog:
+        if m.id == model_id:
+            return m.efforts
+    return efforts_for(model_id) or ("low", "high", "max")
 
 
 def efforts_for(model_id: str) -> tuple[str, ...]:
@@ -121,13 +174,15 @@ def nearest_effort(model_id: str, effort: str) -> str:
 def resolve_llm_settings(saved: dict[str, str]) -> tuple[str, str]:
     """(model, reasoning_effort) из сохранённых значений + дефолты.
 
-    saved — {key: value} записей app_setting. Неизвестные/недопустимые
-    значения игнорируются (fallback на дефолт); уровень рассуждений
-    приводится к ближайшему допустимому для выбранной модели.
+    saved — {key: value} записей app_setting. Сохранённая модель доверяется
+    как есть (каталог моделей живёт в шлюзе; реестр даёт лишь метаданные),
+    пустая/отсутствующая — дефолт. Уровень рассуждений приводится к
+    ближайшему допустимому для выбранной модели.
     """
     model = settings.zai_model
-    if saved.get(LLM_MODEL_KEY) in _MODELS_BY_ID:
-        model = saved[LLM_MODEL_KEY]
+    saved_model = saved.get(LLM_MODEL_KEY, "").strip()
+    if saved_model:
+        model = saved_model
     effort = nearest_effort(model, saved.get(LLM_REASONING_KEY, DEFAULT_REASONING_EFFORT))
     return model, effort
 
