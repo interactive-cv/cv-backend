@@ -84,6 +84,7 @@ from app.schemas.settings import (
     SettingsUpdateIn,
 )
 from app.services.app_setting import set_app_setting
+from app.services.cleanup import CLEANUP_DEFAULT_DAYS, cleanup_old_applications
 from app.services.config_text import get_all_config, get_config_value, set_config_value
 from app.services.cv_parser import parse_master_cv
 from app.services.spec_extractor import extract_spec
@@ -902,6 +903,31 @@ async def delete_application(
     await session.delete(a)
     await session.commit()
     return {"id": str(a.id), "deleted": True}
+
+
+@router.get("/cleanup/preview")
+async def cleanup_preview(
+    older_than_days: int = CLEANUP_DEFAULT_DAYS,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Предпросмотр уборки старых откликов (dry-run, ничего не меняет)."""
+    report = await cleanup_old_applications(session, older_than_days, dry_run=True)
+    return report.to_dict()
+
+
+@router.post("/cleanup/run")
+async def cleanup_run(
+    older_than_days: int = CLEANUP_DEFAULT_DAYS,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Уборка: архив старых откликов, удаление артефактов и публикаций.
+
+    Отклики старше порога (created_at, любой статус) архивируются; файлы
+    артефактов, короткие ссылки и клики удаляются. Сам отклик и CV-вариант
+    остаются в базе как история.
+    """
+    report = await cleanup_old_applications(session, older_than_days, dry_run=False)
+    return report.to_dict()
 
 
 def _pdf_response(pdf_bytes: bytes, filename: str) -> Response:

@@ -73,6 +73,8 @@ services:
       # Единый LLM-шлюз (внутренняя сеть): opencode/* → OpenCode, zai/* → Z.AI,
       # subq/* → SubQ через VPN-сайдкар.
       - LLM_GATEWAY_URL=http://llm_gateway:8080/v1
+      # Автоуборка старых откликов раз в неделю (порог возраста — 60 дней).
+      - CLEANUP_AUTO_DAYS=7
     depends_on:
       postgres:
         condition: service_healthy
