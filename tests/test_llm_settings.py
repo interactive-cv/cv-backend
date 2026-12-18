@@ -232,7 +232,7 @@ async def test_llm_settings_get_uses_gateway_catalog(client):
                 "object": "list",
                 "data": [
                     {"id": "zai/glm-5.4"},
-                    {"id": "subq/subq-savant-latest"},  # нет в реестре
+                    {"id": "subq/subq-new-model"},  # нет в реестре
                 ],
             },
         )
@@ -240,6 +240,6 @@ async def test_llm_settings_get_uses_gateway_catalog(client):
     res = await client.get("/api/admin/llm-settings", headers=VALID)
     assert res.status_code == 200
     ids = [m["id"] for m in res.json()["available_models"]]
-    assert ids == ["glm-5.4", "subq-savant-latest"]
+    assert ids == ["glm-5.4", "subq-new-model"]
     # Неизвестная реестру модель шлюза получает дефолтные уровни
     assert res.json()["available_reasoning_efforts"] == list(efforts_for(settings.zai_model))
