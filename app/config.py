@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # данные прода живут в БД и правятся через админку, seed их не откатывает.
     # SEED_REFRESH=1 — дев-режим перезаливки из файлов.
     seed_refresh: bool = False
+    # Автоуборка старых откликов: период в днях (0 — выключена).
+    # Порог возраста отклика для уборки задаётся отдельно (60 дней по умолчанию).
+    cleanup_auto_days: int = 0
 
     @property
     def cors_origins(self) -> list[str]:
