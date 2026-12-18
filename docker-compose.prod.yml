@@ -143,6 +143,7 @@ services:
     environment:
       - OPENCODE_URL=http://opencode:4096
       - OPENCODE_PASSWORD=${OPENCODE_PASSWORD:?OPENCODE_PASSWORD must be set in .env}
+      - OPENCODE_WORKDIR=/workspace
       - ZAI_API_BASE=${ZAI_API_BASE:-https://api.z.ai/api/coding/paas/v4}
       - SUBQ_API_BASE=${SUBQ_API_BASE:-https://api.subq.ai/v1}
       # SubQ ходит через Hysteria 2-сайдкар vpn; остальные провайдеры — напрямую.

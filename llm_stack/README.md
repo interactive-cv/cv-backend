@@ -4,7 +4,8 @@
 один экземпляр OpenCode server (бесплатная `opencode/deepseek-v4.1-flash-free`)
 и тонкий OpenAI-совместимый шлюз, который маршрутизирует:
 
-- `opencode/*` → `opencode serve` (stateless `generate/text`, без harness-контекста);
+- `opencode/*` → `opencode serve` (одноразовая сессия агента `gateway` с `read`
+  только в пустом `/workspace`, без истории и проектного контекста);
 - `zai/*` → напрямую в Z.AI API по ключу из `.env`;
 - `subq/*` → в SubQ API через HTTP-прокси сайдкара `vpn` (Hysteria 2): SubQ
   блокирует запросы из РФ. Через VPN идёт только трафик SubQ.
@@ -18,7 +19,7 @@
 llm_stack/
 ├── opencode/
 │   ├── Dockerfile        # debian:bookworm-slim + opencode 2.5.1 (официальный установщик)
-│   └── opencode.json     # провайдеры zai/subq + страховочный агент gateway (deny all)
+│   └── opencode.json     # провайдеры zai/subq + агент gateway (по умолчанию deny all)
 ├── gateway/
 │   ├── Dockerfile        # python:3.12-slim + FastAPI/uvicorn/httpx, non-root
 │   ├── requirements.txt
@@ -42,25 +43,63 @@ llm_stack/
   `env_file: .env` (ключи `ZAI_API_KEY`, `SUBQ_API_KEY`, `ZAI_API_BASE`,
   `SUBQ_API_BASE`), плюс `OPENCODE_URL`/`OPENCODE_PASSWORD` и
   `SUBQ_PROXY_URL` (по умолчанию `http://vpn:8080`, используется только для SubQ).
+  Опционально `OPENCODE_WORKDIR` (по умолчанию `/workspace` — рабочая
+  директория одноразовых сессий OpenCode).
 - `fastapi` получает `LLM_GATEWAY_URL=http://llm_gateway:8080/v1` — все вызовы
   `stream_chat` идут через шлюз; модель `deepseek-v4.1-flash-free` (DeepSeek Free)
   доступна в переключателе админки.
 
-## Почему `generate/text`, а не сессии OpenCode
+## Почему одноразовая сессия OpenCode, а не `generate/text`
 
-Проверено на mock OpenAI-совместимом провайдере:
+18.12.2026 выяснилось, что бесплатная модель `deepseek-v4.1-flash-free` на
+тарифе OpenCode:
 
-- `POST /api/experimental/generate/text` отправляет провайдеру только
-  `model`, `messages=[{role:"user", content:"<prompt>"}]`, `stream` и
-  (при указании `variant`) `reasoning_effort`. Без system prompt, tools,
-  `AGENTS.md`, истории сессии.
-- `POST /api/session/{id}/prompt` — агентный harness: добавляет system prompt
-  агента, блок `# Your Model`, инструкции из `AGENTS.md` рабочей директории,
-  инструменты и историю. Поэтому шлюз этот путь не использует.
+- через stateless `POST /api/experimental/generate/text` возвращает
+  `FreeUsageLimitError` (HTTP 429, в терминах OpenCode —
+  `provider.free-limit`);
+- через `POST /api/session/{id}/prompt` без разрешённых инструментов (все
+  permissions `deny`) возвращает ту же ошибку;
+- работает в агентной сессии, где разрешён хотя бы один безвредный инструмент
+  (например, `read`). Это касается и прямых вызовов OpenCode, и сессий T3 Code.
 
-Плата за чистоту — отсутствие истинного токен-стриминга у бесплатного маршрута:
-`generate/text` возвращает ответ целиком, шлюз отдаёт его клиенту в формате
-OpenAI SSE одним чанком. У `zai/*` и `subq/*` стриминг настоящий.
+Поэтому шлюз для `opencode/*` создаёт **одноразовую сессию** OpenCode:
+
+1. `POST /api/session`: агент `gateway`, модель из запроса, рабочая директория
+   `OPENCODE_WORKDIR` (`/workspace`), permissions: `*`/`*` — `deny`,
+   `read`/`/workspace/**` — `allow`.
+2. `POST /api/session/{id}/prompt`: один пользовательский `prompt` — шлюз
+   собирает `system` + всю историю `messages` в текст (`### System`,
+   `### User`, `### Assistant`).
+3. Шлюз опрашивает `GET /api/session/{id}/message` до финального ответа
+   ассистента (если модель вызвала разрешённый `read`, ждёт следующий ответ)
+   и в `finally` удаляет сессию.
+
+Что это означает по контексту и безопасности:
+
+- история не переиспользуется — каждая сессия новая и удаляется после ответа;
+- проектного контекста нет: `/workspace` пустая, `AGENTS.md`/`CLAUDE.md` не
+  подхватываются; `opencode.json` задаёт агенту `gateway` короткий system
+  prompt «You are a text assistant. Reply with plain text only.»;
+- инструменты фактически отключены: разрешён только `read` внутри
+  `/workspace` (там нет файлов), `bash`/`write`/`edit`/`webfetch` и всё
+  остальное запрещено;
+- OpenCode всё же добавляет свой служебный harness (system prompt агента,
+  описание инструментов) — это неизбежная плата за бесплатный тариф. В
+  `LLM_INSTRUCTIONS.md` это описано для потребителей шлюза.
+
+Ограничения маршрута:
+
+- поддерживается **только текст**; сообщения с `image_url`/файлами возвращают
+  `400 unsupported_content`;
+- `temperature` игнорируется (сессия OpenCode его не принимает);
+  `reasoning_effort` (`low`/`high`/`max`; `medium` → `high`) передаётся как
+  `variant` модели;
+- истинного токен-стриминга у `opencode/*` нет: шлюз ждёт полный ответ и отдаёт
+  его клиенту корректным OpenAI-совместимым SSE одним `delta`-чанком.
+  У `zai/*` и `subq/*` стриминг настоящий;
+- если OpenCode вернул ошибку провайдера (в т.ч. `provider.free-limit`), шлюз
+  отдаёт `429` с `error.type="rate_limit_error"`, `error.code="rate_limit"` и
+  `Retry-After` из `retryAfterMs`; временная сессия всё равно удаляется.
 
 ## Деплой (после согласования с владельцем!)
 
@@ -117,7 +156,10 @@ cd ../..   # cv-backend
 
 - Обновление OpenCode: поднять версию в `llm_stack/opencode/Dockerfile`
   (`--version <x.y.z>`), затем `docker compose ... up -d --build opencode`.
-  Проверить, что `generate/text` по-прежнему не добавляет контекст.
+  После обновления проверить, что `opencode/*` работает через одноразовую
+  сессию агента `gateway` с `read` только в `/workspace` и не требует
+  `generate/text` (если OpenCode изменит условия бесплатного тарифа — правка
+  в `_call_opencode`).
 - Бесплатная модель: лимиты/условия OpenCode могут меняться; при 429 шлюз
   возвращает ошибку с `Retry-After`, а `interactive-cv` деградирует по своему
   обычному механизму.

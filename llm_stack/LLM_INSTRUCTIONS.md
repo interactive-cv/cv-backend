@@ -31,7 +31,7 @@ OpenAI-совместимому API:
 
 | `model` | Что это | Маршрут |
 |---|---|---|
-| `opencode/deepseek-v4.1-flash-free` | DeepSeek V4.1 Flash Free (бесплатно) | через `opencode` (`generate/text`) |
+| `opencode/deepseek-v4.1-flash-free` | DeepSeek V4.1 Flash Free (бесплатно) | через `opencode` (одноразовая сессия, `read` только `/workspace`) |
 | `zai/glm-5.4` | GLM 5.4 | напрямую в Z.AI API |
 | `zai/glm-5.3-flash` | GLM 5.3 Flash | напрямую в Z.AI API |
 | `subq/subq-savant-1.4` | SubQ Savant 1.4 | SubQ через VPN-сайдкар `vpn` |
@@ -118,25 +118,33 @@ networks:
 ### `opencode/*` (бесплатная DeepSeek)
 
 - Шлюз собирает `system` + всю историю `messages` в один текстовый prompt
-  (`### System`, `### User`, `### Assistant`) и вызывает stateless-эндпоинт
-  OpenCode `POST /api/experimental/generate/text`.
-- **Никакого harness-контекста не добавляется**: OpenCode получает только
-  `model` и `prompt` (без tools, без системного промпта агента, без
-  `AGENTS.md`, без истории сессии). Проверено на mock-провайдере.
+  (`### System`, `### User`, `### Assistant`) и отправляет его одним
+  пользовательским сообщением в **одноразовую агентную сессию** OpenCode.
+- Почему не stateless `generate/text`: 18.12.2026 бесплатная модель через
+  `generate/text` и через сессию без разрешённых инструментов возвращает
+  `FreeUsageLimitError` (429, `provider.free-limit`). Поэтому шлюз создаёт
+  новую сессию агента `gateway` с permissions: всё `deny`, кроме `read` в
+  пустой `/workspace`; после ответа сессия удаляется.
+- **Проектного контекста нет**: `/workspace` пустая (нет `AGENTS.md`), история
+  сессии не переиспользуется, системный prompt агента короткий («You are a
+  text assistant. Reply with plain text only.»). Но OpenCode всё же добавляет
+  свой служебный harness (system prompt и описание инструментов) — это
+  особенность бесплатного тарифа OpenCode, а не шлюза.
+- Инструменты фактически запрещены: доступен только `read` внутри пустой
+  `/workspace`; `bash`, `write`, `edit`, `webfetch` и т.п. — `deny`.
 - Поддерживается **только текст**. Сообщения с `image_url`/файлами на этом
   маршруте возвращают `400 unsupported_content`.
-- `temperature` на этом маршруте игнорируется (endpoint OpenCode его не
-  принимает). `reasoning_effort` (`low`/`high`/`max`; `medium` → `high`)
-  пробрасывается как `variant` модели OpenCode.
-- **Стриминг**: `generate/text` нестриминговый. Шлюз отдаёт корректный
-  OpenAI-совместимый SSE, но весь текст приходит одним `delta`-чанком после
-  завершения генерации. Время до первого токена = время полной генерации.
-- Бесплатный тариф OpenCode имеет лимиты: OpenCode отдаёт ошибку провайдера
-  как HTTP 502 (`ProviderRequestError` с внутренним `status: 429` и
-  `retryAfterMs`). Шлюз разворачивает её в настоящий `429` с
-  `error.type="rate_limit_error"`, `error.code="rate_limit"` и заголовком
-  `Retry-After` (в секундах, если `retryAfterMs` передан) — клиент должен
-  уметь деградировать/повторить позже.
+- `temperature` на этом маршруте игнорируется (OpenCode его не принимает).
+  `reasoning_effort` (`low`/`high`/`max`; `medium` → `high`) пробрасывается
+  как `variant` модели OpenCode.
+- **Стриминг**: истинного токен-стриминга нет. Шлюз ждёт финальный ответ
+  ассистента и отдаёт его корректным OpenAI-совместимым SSE одним
+  `delta`-чанком. Время до первого токена = время полной генерации.
+- Лимиты тарифа: при ошибке провайдера (`provider.free-limit` и т.п.) шлюз
+  возвращает настоящий `429` с `error.type="rate_limit_error"`,
+  `error.code="rate_limit"` и заголовком `Retry-After` (в секундах, если
+  `retryAfterMs` передан) — клиент должен уметь деградировать или повторить
+  позже / переключиться на `zai/*`.
 
 ### `zai/*` и `subq/*` (платные)
 
@@ -153,12 +161,12 @@ networks:
 
 1. **Не ходите в API Z.AI/SubQ напрямую из новых проектов** — только через
    `llm_gateway`. Ключи не копировать в другие `.env`/конфиги.
-2. **Не используйте сессии OpenCode** (`/api/session/.../prompt`) для обычных
-   проектных запросов. Это агентный путь: OpenCode добавит свой system prompt
-   агента, метаданные модели, инструкции из рабочей директории (`AGENTS.md`),
-   инструменты и историю сессии. Шлюз поэтому ходит только в
-   `generate/text` (страховочный агент `gateway` с запретом всех permissions
-   всё равно настроен в `opencode.json`, но полагаться на него не нужно).
+2. **Не ходите в OpenCode server напрямую** (`/api/session/...`,
+   `/api/experimental/generate/text`) — только через `llm_gateway`. Шлюз сам
+   управляет одноразовой сессией: новая сессия на каждый запрос, пустая
+   `/workspace`, без истории, только `read` в `/workspace` и удаление сессии.
+   Ручные вызовы OpenCode в обход шлюза создают лишние сессии/утечки контекста
+   и могут упереться в `FreeUsageLimitError`.
 3. Не публиковать порты `opencode`/`llm_gateway` на хосте и не проксировать их
    через `web_nginx` без отдельного решения владельца.
 4. Если меняете модель в проекте — меняйте только `model`/переменную окружения,
@@ -177,23 +185,34 @@ networks:
 - аутентификация: HTTP Basic, логин `opencode`, пароль `$OPENCODE_PASSWORD`
   из `.env` (заголовок `Authorization: Basic base64("opencode:<пароль>")`);
 - `GET /api/model` — список моделей и их возможности;
-- `GET /api/agent` — агенты (включая `gateway` с запретом инструментов);
-- `POST /api/experimental/generate/text`:
+- `GET /api/agent` — агенты (включая `gateway`; в `opencode.json` у него
+  запрет всех permissions, а шлюз в каждой сессии явно разрешает только
+  `read` в `/workspace`);
+- `POST /api/experimental/generate/text` — **не работает** для бесплатной
+  модели (возвращает `FreeUsageLimitError`), шлюз его больше не использует;
+- `POST /api/session` — одноразовая сессия (так ходит шлюз):
 
 ```json
 {
+  "title": "llm-gateway",
+  "agent": "gateway",
   "model": {
     "providerID": "opencode",
     "id": "deepseek-v4.1-flash-free",
     "variant": "high"
   },
-  "prompt": "Текст запроса"
+  "location": {"directory": "/workspace"},
+  "permissions": [
+    {"action": "*", "resource": "*", "effect": "deny"},
+    {"action": "read", "resource": "/workspace/**", "effect": "allow"}
+  ]
 }
 ```
 
-Ответ: `{"data": {"text": "..."}}`. Это единственный endpoint, который
-использует шлюз; он stateless и не добавляет контекст. Рабочая директория
-сервера `/workspace` пустая, чтобы OpenCode не подхватывал `AGENTS.md`.
+Затем `POST /api/session/{id}/prompt` с `{"text": "..."}`, опрос
+`GET /api/session/{id}/message?order=asc&limit=100` до финального ответа
+ассистента и `DELETE /api/session/{id}`. Рабочая директория сервера
+`/workspace` пустая, чтобы OpenCode не подхватывал `AGENTS.md`.
 
 Переменные окружения сервисов (не выводить значения в чат/логи):
 
@@ -201,6 +220,7 @@ networks:
 - `llm_gateway`: `OPENCODE_URL`, `OPENCODE_PASSWORD`, `ZAI_API_KEY`,
   `ZAI_API_BASE`, `SUBQ_API_KEY`, `SUBQ_API_BASE`,
   `SUBQ_PROXY_URL` (по умолчанию `http://vpn:8080`), опционально
+  `OPENCODE_WORKDIR` (по умолчанию `/workspace`), опционально
   `LLM_GATEWAY_TOKEN` (если задан — требовать `Authorization: Bearer <токен>`);
 - `vpn`: конфиг Hysteria 2 в `/home/deploy/libera_cv/secrets/hysteria.yaml`
   (вне git, `chmod 600`; содержит ключ владельца).
@@ -229,7 +249,10 @@ docker exec libera_llm_gateway python -c \
 - `404 model_not_found` в первые секунды после старта OpenCode — каталог
   моделей ещё догружается (шлюз делает 3 попытки с паузой; healthcheck
   OpenCode ждёт появления `deepseek-v4.1-flash-free`);
-- `429 rate_limit` — исчерпан бесплатный лимит OpenCode, подождать
-  `retryAfterMs` или переключить модель на `zai/glm-5.3-flash`;
+- `429 rate_limit` (`provider.free-limit`) — исчерпан бесплатный лимит
+  OpenCode (лимит на IP/аккаунт; у VPS и Mac он разный), подождать
+  `Retry-After`/`retryAfterMs` или переключить модель на `zai/glm-5.3-flash`;
+  если `429` приходит даже на свежую сессию с `read` в `/workspace`, проверить
+  актуальные условия бесплатного тарифа OpenCode и логи `libera_llm_opencode`;
 - сайт `cv.libera.pro` отвечает запасным сообщением — проверьте
   `docker logs libera_llm_gateway` и `docker logs libera_cv_fastapi`.

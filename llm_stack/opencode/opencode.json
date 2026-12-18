@@ -35,7 +35,7 @@
   "agents": {
     "gateway": {
       "mode": "primary",
-      "description": "Stateless text helper without tools for llm-gateway",
+      "description": "Text helper for llm-gateway (tools denied by default; gateway grants read only in empty /workspace per session)",
       "system": "You are a text assistant. Reply with plain text only.",
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" }

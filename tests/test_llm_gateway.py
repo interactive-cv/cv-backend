@@ -32,6 +32,7 @@ def gw(monkeypatch):
     module = _load_gateway()
     monkeypatch.setattr(module, "OPENCODE_URL", "http://opencode.test")
     monkeypatch.setattr(module, "OPENCODE_PASSWORD", "test-opencode-password")
+    monkeypatch.setattr(module, "OPENCODE_WORKDIR", "/workspace")
     monkeypatch.setattr(module, "ZAI_API_BASE", "http://zai.test/v4")
     monkeypatch.setattr(module, "ZAI_API_KEY", "zai-test-key")
     monkeypatch.setattr(module, "SUBQ_API_BASE", "http://subq.test/v1")
@@ -59,16 +60,47 @@ async def test_gateway_models_list(gw_client):
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_gateway_opencode_route_is_stateless(gw, gw_client):
+async def test_gateway_opencode_uses_temp_agent_session(gw, gw_client):
+    """Бесплатная модель OpenCode работает только в агентной сессии с tool read.
+
+    generate/text и сессия без инструментов получают FreeUsageLimitError, поэтому
+    шлюз создаёт одноразовую сессию агента gateway с read только в /workspace,
+    шлёт один prompt и удаляет сессию.
+    """
     captured: dict = {}
 
-    def capture(request: httpx.Request) -> httpx.Response:
+    def capture_create(request: httpx.Request) -> httpx.Response:
         captured["auth"] = request.headers.get("authorization")
-        captured["payload"] = json.loads(request.read())
-        return httpx.Response(200, json={"data": {"text": "PONG"}})
+        captured["create_payload"] = json.loads(request.read())
+        return httpx.Response(200, json={"data": {"id": "ses_test"}})
 
-    route = respx.post("http://opencode.test/api/experimental/generate/text").mock(
-        side_effect=capture
+    def capture_prompt(request: httpx.Request) -> httpx.Response:
+        captured["prompt_payload"] = json.loads(request.read())
+        return httpx.Response(200, json={"data": {"id": "msg_1"}})
+
+    create_route = respx.post("http://opencode.test/api/session").mock(side_effect=capture_create)
+    prompt_route = respx.post("http://opencode.test/api/session/ses_test/prompt").mock(
+        side_effect=capture_prompt
+    )
+    message_route = respx.get("http://opencode.test/api/session/ses_test/message").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "type": "assistant",
+                        "finish": "stop",
+                        "content": [
+                            {"type": "reasoning", "text": "THINKING"},
+                            {"type": "text", "text": "PONG"},
+                        ],
+                    }
+                ]
+            },
+        )
+    )
+    delete_route = respx.delete("http://opencode.test/api/session/ses_test").mock(
+        return_value=httpx.Response(204)
     )
 
     res = await gw_client.post(
@@ -84,28 +116,56 @@ async def test_gateway_opencode_route_is_stateless(gw, gw_client):
         },
     )
     assert res.status_code == 200, res.text
-    assert route.called
+    assert create_route.called and prompt_route.called
+    assert message_route.called and delete_route.called
     assert res.json()["choices"][0]["message"]["content"] == "PONG"
 
     expected_auth = "Basic " + base64.b64encode(b"opencode:test-opencode-password").decode()
     assert captured["auth"] == expected_auth
-    payload = captured["payload"]
+    payload = captured["create_payload"]
     assert payload["model"] == {
         "providerID": "opencode",
         "id": "deepseek-v4.1-flash-free",
         "variant": "high",
     }
-    assert "SYSTEM_MARKER" in payload["prompt"]
-    assert "USER_MARKER" in payload["prompt"]
-    # В OpenCode уходит только собранный prompt: без tools/истории/AGENTS.md.
-    assert set(payload) == {"model", "prompt"}
+    assert payload["agent"] == "gateway"
+    assert payload["location"] == {"directory": "/workspace"}
+    # read в пустом /workspace — условие бесплатного тарифа; всё остальное запрещено.
+    assert payload["permissions"] == [
+        {"action": "*", "resource": "*", "effect": "deny"},
+        {"action": "read", "resource": "/workspace/**", "effect": "allow"},
+    ]
+    prompt_payload = captured["prompt_payload"]
+    assert set(prompt_payload) == {"text"}
+    assert "SYSTEM_MARKER" in prompt_payload["text"]
+    assert "USER_MARKER" in prompt_payload["text"]
 
 
 @pytest.mark.asyncio
 @respx.mock
 async def test_gateway_opencode_stream_emits_sse(gw_client):
-    respx.post("http://opencode.test/api/experimental/generate/text").mock(
-        return_value=httpx.Response(200, json={"data": {"text": "STREAMED"}})
+    respx.post("http://opencode.test/api/session").mock(
+        return_value=httpx.Response(200, json={"data": {"id": "ses_stream"}})
+    )
+    respx.post("http://opencode.test/api/session/ses_stream/prompt").mock(
+        return_value=httpx.Response(200, json={"data": {"id": "msg_1"}})
+    )
+    respx.get("http://opencode.test/api/session/ses_stream/message").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "type": "assistant",
+                        "finish": "stop",
+                        "content": [{"type": "text", "text": "STREAMED"}],
+                    }
+                ]
+            },
+        )
+    )
+    delete_route = respx.delete("http://opencode.test/api/session/ses_stream").mock(
+        return_value=httpx.Response(204)
     )
     res = await gw_client.post(
         "/v1/chat/completions",
@@ -124,27 +184,45 @@ async def test_gateway_opencode_stream_emits_sse(gw_client):
         chunk = json.loads(line[6:])
         content += chunk["choices"][0]["delta"].get("content") or ""
     assert content == "STREAMED"
+    assert delete_route.called
 
 
 @pytest.mark.asyncio
 @respx.mock
 async def test_gateway_opencode_unwraps_provider_429(gw_client):
-    """OpenCode отдаёт лимит провайдера как HTTP 502 ProviderRequestError.
+    """Лимит провайдера приходит асинхронно в assistant.error сессии OpenCode.
 
-    Шлюз должен развернуть внутренний status=429 в настоящий 429 с Retry-After.
+    Шлюз должен вернуть настоящий 429 с Retry-After (из retryAfterMs) и удалить
+    временную сессию.
     """
-    respx.post("http://opencode.test/api/experimental/generate/text").mock(
+    respx.post("http://opencode.test/api/session").mock(
+        return_value=httpx.Response(200, json={"data": {"id": "ses_rl"}})
+    )
+    respx.post("http://opencode.test/api/session/ses_rl/prompt").mock(
+        return_value=httpx.Response(200, json={"data": {"id": "msg_1"}})
+    )
+    provider_error = {
+        "type": "provider.free-limit",
+        "message": "Free usage limit reached. Subscribe to OpenCode Go.",
+        "status": 429,
+        "retryAfterMs": 4405000,
+        "response": {
+            "body": '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}'
+        },
+    }
+    respx.get("http://opencode.test/api/session/ses_rl/message").mock(
         return_value=httpx.Response(
-            502,
+            200,
             json={
-                "_tag": "ProviderRequestError",
-                "providerID": "opencode",
-                "reason": "rate_limit",
-                "status": 429,
-                "retryAfterMs": 4405000,
-                "message": "Free usage limit reached. Subscribe to OpenCode Go.",
+                "data": [
+                    {"type": "assistant", "finish": "error", "error": provider_error},
+                    {"type": "idle", "outcome": "failed", "error": provider_error},
+                ]
             },
         )
+    )
+    delete_route = respx.delete("http://opencode.test/api/session/ses_rl").mock(
+        return_value=httpx.Response(204)
     )
     res = await gw_client.post(
         "/v1/chat/completions",
@@ -159,12 +237,56 @@ async def test_gateway_opencode_unwraps_provider_429(gw_client):
     assert err["code"] == "rate_limit"
     assert "Free usage limit reached" in err["message"]
     assert res.headers["retry-after"] == "4405"
+    assert delete_route.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_gateway_opencode_returns_final_answer_after_read_tool(gw_client):
+    """Если модель всё же вызвала разрешённый read, шлюз ждёт финальный ответ."""
+    respx.post("http://opencode.test/api/session").mock(
+        return_value=httpx.Response(200, json={"data": {"id": "ses_tool"}})
+    )
+    respx.post("http://opencode.test/api/session/ses_tool/prompt").mock(
+        return_value=httpx.Response(200, json={"data": {"id": "msg_1"}})
+    )
+    respx.get("http://opencode.test/api/session/ses_tool/message").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "type": "assistant",
+                        "finish": "tool-calls",
+                        "content": [{"type": "tool", "tool": "read", "state": {"status": "completed"}}],
+                    },
+                    {
+                        "type": "assistant",
+                        "finish": "stop",
+                        "content": [{"type": "text", "text": "FINAL"}],
+                    },
+                ]
+            },
+        )
+    )
+    respx.delete("http://opencode.test/api/session/ses_tool").mock(
+        return_value=httpx.Response(204)
+    )
+    res = await gw_client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "opencode/deepseek-v4.1-flash-free",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["choices"][0]["message"]["content"] == "FINAL"
 
 
 @pytest.mark.asyncio
 @respx.mock
 async def test_gateway_opencode_rejects_images(gw, gw_client):
-    route = respx.post("http://opencode.test/api/experimental/generate/text")
+    route = respx.post("http://opencode.test/api/session")
     res = await gw_client.post(
         "/v1/chat/completions",
         json={
