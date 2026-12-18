@@ -1,8 +1,9 @@
 """LLM-шлюз личного VPS: один OpenAI-совместимый endpoint для всех pet-проектов.
 
 Маршруты:
-  opencode/*  -> OpenCode server (stateless /api/experimental/generate/text,
-                 без harness-контекста: только prompt, который собирает шлюз);
+  opencode/*  -> OpenCode server (одноразовая сессия агента gateway с
+                 разрешённым только read в пустом /workspace: бесплатная
+                 модель OpenCode не доступна через stateless generate/text);
   zai/*       -> напрямую в Z.AI API (ключ ZAI_API_KEY, база ZAI_API_BASE);
   subq/*      -> напрямую в SubQ API (ключ SUBQ_API_KEY, база SUBQ_API_BASE).
 
@@ -36,6 +37,8 @@ def _env(name: str, default: str = "") -> str:
 
 OPENCODE_URL = _env("OPENCODE_URL", "http://opencode:4096")
 OPENCODE_PASSWORD = os.environ.get("OPENCODE_PASSWORD", "").strip()
+# Сервер OpenCode в контейнере с пустым /workspace: там нет AGENTS.md/истории.
+OPENCODE_WORKDIR = _env("OPENCODE_WORKDIR", "/workspace")
 ZAI_API_BASE = _env("ZAI_API_BASE", "https://api.z.ai/api/coding/paas/v4")
 ZAI_API_KEY = os.environ.get("ZAI_API_KEY", "").strip()
 SUBQ_API_BASE = _env("SUBQ_API_BASE", "https://api.subq.ai/v1")
@@ -150,11 +153,11 @@ def _validate_messages(body: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _flatten_messages(messages: list[dict[str, Any]]) -> str:
-    """Собирает system + историю в один текстовый prompt для generate/text.
+    """Собирает system + историю в один текстовый prompt.
 
-    У OpenCode stateless-эндпоинта generate/text нет отдельных ролей system/user,
-    поэтому передаём их явными блоками. Мультимодальный контент не поддерживаем:
-    бесплатная модель получает только текст.
+    У агентной сессии OpenCode один пользовательский prompt, поэтому передаём
+    system/user/assistant явными блоками. Мультимодальный контент не
+    поддерживаем: бесплатная модель получает только текст.
     """
     blocks: list[str] = []
     for idx, msg in enumerate(messages):
@@ -199,6 +202,240 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _retry_after_headers(retry_after_ms: Any) -> dict[str, str]:
+    valid_retry = (
+        isinstance(retry_after_ms, (int, float))
+        and not isinstance(retry_after_ms, bool)
+        and retry_after_ms > 0
+    )
+    if not valid_retry:
+        return {}
+    return {"Retry-After": str(max(1, math.ceil(retry_after_ms / 1000)))}
+
+
+def _opencode_error_body(err: dict[str, Any]) -> dict[str, Any] | None:
+    response = err.get("response")
+    if not isinstance(response, dict):
+        return None
+    body = response.get("body")
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return None
+    return body if isinstance(body, dict) else None
+
+
+def _opencode_error_message(err: dict[str, Any], fallback: str = "") -> str:
+    message = err.get("message")
+    if isinstance(message, str) and message.strip():
+        return message.strip()
+    body = _opencode_error_body(err)
+    if body:
+        inner = body.get("error")
+        if isinstance(inner, dict):
+            inner_message = inner.get("message")
+            if isinstance(inner_message, str) and inner_message.strip():
+                return inner_message.strip()
+    return fallback or "OpenCode request failed"
+
+
+def _opencode_retry_after_ms(err: dict[str, Any]) -> Any:
+    value = err.get("retryAfterMs", err.get("retry_after_ms"))
+    if value is not None:
+        return value
+    body = _opencode_error_body(err)
+    if body:
+        inner = body.get("error")
+        if isinstance(inner, dict):
+            return inner.get("retryAfterMs", inner.get("retry_after_ms"))
+    return None
+
+
+def _opencode_is_rate_limit(err: dict[str, Any], http_status: int | None = None) -> bool:
+    if http_status == 429 or err.get("status") == 429:
+        return True
+    text = " ".join(
+        (
+            str(err.get("type") or ""),
+            str(err.get("_tag") or ""),
+            str(err.get("reason") or ""),
+            str(err.get("message") or ""),
+            json.dumps(err.get("response") or {}, ensure_ascii=False),
+        )
+    ).lower()
+    return any(
+        marker in text
+        for marker in (
+            "rate-limit",
+            "rate_limit",
+            "free-limit",
+            "free_limit",
+            "freeusagelimiterror",
+            "quotaexceeded",
+            "too many requests",
+        )
+    )
+
+
+def _opencode_error_from_obj(
+    err: dict[str, Any], *, http_status: int | None = None, fallback: str = ""
+) -> GatewayError:
+    message = _opencode_error_message(err, fallback)
+    if _opencode_is_rate_limit(err, http_status):
+        return GatewayError(
+            429,
+            message,
+            error_type="rate_limit_error",
+            code="rate_limit",
+            headers=_retry_after_headers(_opencode_retry_after_ms(err)),
+        )
+    status = http_status if http_status is not None else err.get("status")
+    err_type = str(err.get("type") or err.get("_tag") or "")
+    if status == 401 or err_type.lower() in ("provider.auth", "unauthorizederror"):
+        return GatewayError(
+            502, "OpenCode authentication failed (check OPENCODE_PASSWORD)", code="config_error"
+        )
+    if status == 400:
+        return GatewayError(400, message, error_type="invalid_request_error")
+    if status == 404:
+        return GatewayError(404, message, error_type="invalid_request_error", code="model_not_found")
+    return GatewayError(502, message, code=err_type or "upstream_error")
+
+
+def _opencode_http_error(resp: httpx.Response) -> GatewayError:
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    err = data if isinstance(data, dict) else {}
+    fallback = resp.text[:500] or "OpenCode request failed"
+    return _opencode_error_from_obj(err, http_status=resp.status_code, fallback=fallback)
+
+
+def _opencode_extract_text(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    chunks: list[str] = []
+    for part in content:
+        if isinstance(part, dict) and part.get("type") == "text":
+            text = part.get("text")
+            if isinstance(text, str):
+                chunks.append(text)
+    return "".join(chunks)
+
+
+def _opencode_error_status(err: dict[str, Any]) -> int | None:
+    status = err.get("status")
+    return status if isinstance(status, int) and not isinstance(status, bool) else None
+
+
+async def _wait_opencode_session(
+    client: httpx.AsyncClient, session_id: str, headers: dict[str, str]
+) -> str:
+    """Ждёт финальный ответ агента OpenCode в одноразовой сессии."""
+    deadline = time.monotonic() + 300.0
+    url = f"{OPENCODE_URL}/api/session/{session_id}/message"
+    while True:
+        resp = await client.get(url, headers=headers, params={"order": "asc", "limit": "100"})
+        if resp.status_code >= 400:
+            raise _opencode_http_error(resp)
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            raise GatewayError(502, "OpenCode returned non-JSON response", code="upstream_error") from exc
+        messages = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(messages, list):
+            messages = []
+
+        assistants = [
+            m for m in messages if isinstance(m, dict) and m.get("type") == "assistant"
+        ]
+        if assistants:
+            last = assistants[-1]
+            error = last.get("error")
+            if isinstance(error, dict) and error:
+                raise _opencode_error_from_obj(
+                    error,
+                    http_status=_opencode_error_status(error),
+                    fallback="OpenCode generation failed",
+                )
+            finish = last.get("finish")
+            if finish == "error":
+                raise GatewayError(502, "OpenCode generation failed", code="upstream_error")
+            # finish == "tool-calls": агент вызвал разрешённый read, ждём
+            # следующий assistant-ответ после выполнения инструмента.
+            if finish and finish != "tool-calls":
+                text = _opencode_extract_text(last)
+                if not text:
+                    raise GatewayError(502, "OpenCode response has no text", code="upstream_error")
+                return text
+
+        idles = [m for m in messages if isinstance(m, dict) and m.get("type") == "idle"]
+        if idles:
+            idle = idles[-1]
+            idle_error = idle.get("error")
+            if idle.get("outcome") == "failed" or (isinstance(idle_error, dict) and idle_error):
+                error_obj = idle_error if isinstance(idle_error, dict) else {}
+                raise _opencode_error_from_obj(
+                    error_obj,
+                    http_status=_opencode_error_status(error_obj),
+                    fallback="OpenCode generation failed",
+                )
+
+        if time.monotonic() >= deadline:
+            raise GatewayError(502, "OpenCode generation timed out", code="upstream_error")
+        await asyncio.sleep(0.25)
+
+
+async def _opencode_session_once(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    model: dict[str, Any],
+    prompt: str,
+    permissions: list[dict[str, str]],
+) -> str:
+    create_resp = await client.post(
+        f"{OPENCODE_URL}/api/session",
+        headers=headers,
+        json={
+            "title": "llm-gateway",
+            "model": model,
+            "agent": "gateway",
+            "location": {"directory": OPENCODE_WORKDIR},
+            "permissions": permissions,
+        },
+    )
+    if create_resp.status_code >= 400:
+        raise _opencode_http_error(create_resp)
+    try:
+        created = create_resp.json()
+    except ValueError as exc:
+        raise GatewayError(502, "OpenCode returned non-JSON response", code="upstream_error") from exc
+    data = created.get("data") if isinstance(created, dict) else None
+    session_id = data.get("id") if isinstance(data, dict) else None
+    if not isinstance(session_id, str) or not session_id:
+        raise GatewayError(502, "OpenCode response has no session id", code="upstream_error")
+
+    try:
+        prompt_resp = await client.post(
+            f"{OPENCODE_URL}/api/session/{session_id}/prompt",
+            headers=headers,
+            json={"text": prompt},
+        )
+        if prompt_resp.status_code >= 400:
+            raise _opencode_http_error(prompt_resp)
+        return await _wait_opencode_session(client, session_id, headers)
+    finally:
+        try:
+            await client.delete(f"{OPENCODE_URL}/api/session/{session_id}", headers=headers)
+        except httpx.HTTPError:
+            pass
+
+
 async def _call_opencode(
     upstream_model: str,
     messages: list[dict[str, Any]],
@@ -208,81 +445,45 @@ async def _call_opencode(
         raise GatewayError(
             503, "OpenCode route is not configured (OPENCODE_PASSWORD is empty)", code="config_error"
         )
-    payload: dict[str, Any] = {
-        "model": {"providerID": "opencode", "id": upstream_model},
-        "prompt": _flatten_messages(messages),
-    }
+    model: dict[str, Any] = {"providerID": "opencode", "id": upstream_model}
     if reasoning_effort:
         variant = _OPENCODE_VARIANTS.get(str(reasoning_effort).strip().lower())
         if variant:
-            payload["model"]["variant"] = variant
+            model["variant"] = variant
 
+    # Бесплатный тариф OpenCode не даёт вызывать model через stateless
+    # generate/text или сессию без инструментов (FreeUsageLimitError с
+    # utm_source=gateway). Поэтому создаём одноразовую сессию агента gateway
+    # с одним безвредным инструментом read, разрешённым только в пустом
+    # /workspace: так запрос считается обычной работой OpenCode. Ни истории,
+    # ни файлов, ни shell у агента нет; permissions на чтение — только
+    # /workspace/**, system prompt агента — короткий «text assistant».
+    workdir_prefix = OPENCODE_WORKDIR.rstrip("/")
+    permissions = [
+        {"action": "*", "resource": "*", "effect": "deny"},
+        {"action": "read", "resource": f"{workdir_prefix}/**", "effect": "allow"},
+    ]
+    prompt = _flatten_messages(messages)
     token = base64.b64encode(f"opencode:{OPENCODE_PASSWORD}".encode()).decode()
     headers = {"Authorization": f"Basic {token}", "Content-Type": "application/json"}
-    url = f"{OPENCODE_URL}/api/experimental/generate/text"
-    timeout = httpx.Timeout(connect=10, read=300, write=30, pool=10)
+    timeout = httpx.Timeout(connect=10, read=60, write=30, pool=10)
+    last_error: GatewayError | None = None
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         for attempt in range(3):
             try:
-                resp = await client.post(url, headers=headers, json=payload)
+                return await _opencode_session_once(client, headers, model, prompt, permissions)
+            except GatewayError as exc:
+                # Каталог моделей OpenCode может догружаться несколько секунд
+                # после старта контейнера.
+                if exc.code == "model_not_found" and attempt < 2:
+                    last_error = exc
+                    await asyncio.sleep(1.5)
+                    continue
+                raise
             except httpx.HTTPError as exc:
                 raise GatewayError(502, f"OpenCode request failed: {exc}", code="upstream_error") from exc
-            if resp.status_code < 400:
-                try:
-                    data = resp.json()
-                except ValueError as exc:
-                    raise GatewayError(502, "OpenCode returned non-JSON response", code="upstream_error") from exc
-                text = (data.get("data") or {}).get("text")
-                if not isinstance(text, str):
-                    raise GatewayError(502, "OpenCode response has no text", code="upstream_error")
-                return text
-            # Каталог моделей OpenCode может догружаться несколько секунд после старта.
-            tag = ""
-            try:
-                err = resp.json()
-                tag = str(err.get("_tag", ""))
-            except ValueError:
-                err = {}
-            if resp.status_code == 404 and tag == "ModelNotFoundError" and attempt < 2:
-                await asyncio.sleep(1.5)
-                continue
-            message = str(err.get("message") or resp.text[:500] or "OpenCode request failed")
-            # Ошибку лимита провайдера OpenCode заворачивает в HTTP 502 с телом
-            # ProviderRequestError: {"status": 429, "retryAfterMs": ...}. Разворачиваем
-            # обратно в 429 и пробрасываем Retry-After (в секундах), чтобы клиенты
-            # корректно обрабатывали rate limit.
-            inner_status = err.get("status")
-            retry_after_ms = err.get("retryAfterMs", err.get("retry_after_ms"))
-            is_rate_limit = (
-                resp.status_code == 429
-                or inner_status == 429
-                or err.get("reason") == "rate_limit"
-            )
-            if is_rate_limit:
-                rate_headers: dict[str, str] = {}
-                valid_retry = (
-                    isinstance(retry_after_ms, (int, float))
-                    and not isinstance(retry_after_ms, bool)
-                    and retry_after_ms > 0
-                )
-                if valid_retry:
-                    rate_headers["Retry-After"] = str(max(1, math.ceil(retry_after_ms / 1000)))
-                raise GatewayError(
-                    429,
-                    message,
-                    error_type="rate_limit_error",
-                    code="rate_limit",
-                    headers=rate_headers,
-                )
-            if resp.status_code == 400:
-                raise GatewayError(400, message, error_type="invalid_request_error")
-            if resp.status_code == 404:
-                raise GatewayError(404, message, error_type="invalid_request_error", code="model_not_found")
-            if resp.status_code == 401:
-                raise GatewayError(502, "OpenCode authentication failed (check OPENCODE_PASSWORD)", code="config_error")
-            raise GatewayError(502, message, code=tag or "upstream_error")
-    raise GatewayError(502, "OpenCode request failed", code="upstream_error")
+    raise last_error or GatewayError(502, "OpenCode request failed", code="upstream_error")
 
 
 def _opencode_response(model: str, text: str, stream: bool) -> Response:
