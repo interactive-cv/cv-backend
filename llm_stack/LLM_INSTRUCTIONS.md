@@ -35,7 +35,6 @@ OpenAI-совместимому API:
 | `zai/glm-5.4` | GLM 5.4 | напрямую в Z.AI API |
 | `zai/glm-5.3-flash` | GLM 5.3 Flash | напрямую в Z.AI API |
 | `subq/subq-savant-1.4` | SubQ Savant 1.4 | SubQ через VPN-сайдкар `vpn` |
-| `subq/subq-savant-latest` | SubQ Savant latest | SubQ через VPN-сайдкар `vpn` |
 
 SubQ блокирует запросы из РФ (HTTP 403 с пустым телом), поэтому его трафик идёт
 через HTTP-прокси контейнера `vpn` (Hysteria 2, ключ владельца). Через VPN идёт

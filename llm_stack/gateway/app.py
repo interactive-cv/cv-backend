@@ -47,12 +47,13 @@ SUBQ_PROXY_URL = _env("SUBQ_PROXY_URL")
 GATEWAY_TOKEN = os.environ.get("LLM_GATEWAY_TOKEN", "").strip()
 
 # Публичный список моделей (канонические id: provider/model).
+# Курируемый список: плавающие «latest»-алиасы не публикуем — модель в
+# переключателе должна быть конкретной, а не меняться скрытно под пользователем.
 MODELS: list[dict[str, str]] = [
     {"id": "opencode/deepseek-v4.1-flash-free", "owned_by": "opencode"},
     {"id": "zai/glm-5.4", "owned_by": "zai"},
     {"id": "zai/glm-5.3-flash", "owned_by": "zai"},
     {"id": "subq/subq-savant-1.4", "owned_by": "subq"},
-    {"id": "subq/subq-savant-latest", "owned_by": "subq"},
 ]
 
 # Короткие имена (как в реестре cv-backend) для удобного переключения.
@@ -61,7 +62,6 @@ MODEL_ALIASES: dict[str, str] = {
     "glm-5.4": "zai/glm-5.4",
     "glm-5.3-flash": "zai/glm-5.3-flash",
     "subq-savant-1.4": "subq/subq-savant-1.4",
-    "subq-savant-latest": "subq/subq-savant-latest",
 }
 
 # Уровни reasoning для бесплатной модели OpenCode (варианты модели).
