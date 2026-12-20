@@ -24,9 +24,12 @@ services:
       - ./nginx_ssl/conf/service_libera.conf:/etc/nginx/service_libera.conf
       # car-ai: лендинг и API демо-бота (см. car-ai/deploy/vps/service_car.conf)
       - ./nginx_ssl/conf/service_car.conf:/etc/nginx/service_car.conf
+      # victoria.libera.pro: лендинг «Пряничная мастерская» (новогодний МК)
+      - ./nginx_ssl/conf/service_victoria.conf:/etc/nginx/service_victoria.conf
       - /home/deploy/car-ai/landing:/usr/share/nginx/car:ro
       - /home/deploy/libera/site:/usr/share/nginx/libera:ro
       - /home/deploy/med/site:/usr/share/nginx/med:ro
+      - /home/deploy/victoria/site:/usr/share/nginx/victoria:ro
     environment:
       - TZ=Europe/Moscow
       - LETSENCRYPT=true
