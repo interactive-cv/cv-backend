@@ -125,6 +125,11 @@ services:
       - TZ=Europe/Moscow
       - HYSTERIA_LOG_LEVEL=warn
       - HYSTERIA_DISABLE_UPDATE_CHECK=1
+    # HTTP-прокси (Hysteria) виден ТОЛЬКО с хоста: через него Docker-демон
+    # качает слои Docker Hub (напрямую из РФ ~20-50 КБ/с). Прокси используется
+    # и шлюзом (http://vpn:8080), и системным dockerd (http://127.0.0.1:18080).
+    ports:
+      - "127.0.0.1:18080:8080"
     volumes:
       - /home/deploy/libera_cv/secrets/hysteria.yaml:/etc/hysteria/config.yaml:ro
     healthcheck:
