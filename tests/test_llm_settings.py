@@ -138,9 +138,9 @@ async def test_stream_chat_uses_saved_model_and_effort(monkeypatch):
 def test_resolve_clamps_effort_to_model_levels():
     """Сохранённый уровень, которого нет у модели, заменяется ближайшим (вверх)."""
     model, effort = resolve_llm_settings(
-        {LLM_MODEL_KEY: "subq-savant-1.4", LLM_REASONING_KEY: "medium"}
+        {LLM_MODEL_KEY: "subq-savant-1.5", LLM_REASONING_KEY: "medium"}
     )
-    assert model == "subq-savant-1.4"
+    assert model == "subq-savant-1.5"
     assert effort == "high"  # medium → ближайший, при равенстве — сильнее
 
 
@@ -162,13 +162,13 @@ async def test_llm_settings_patch_effort_not_supported_by_model(client, monkeypa
 
     import app.llm.settings as s
 
-    reduced = replace(s.get_model("subq-savant-1.4"), efforts=("low", "max"))
-    monkeypatch.setitem(s._MODELS_BY_ID, "subq-savant-1.4", reduced)
+    reduced = replace(s.get_model("subq-savant-1.5"), efforts=("low", "max"))
+    monkeypatch.setitem(s._MODELS_BY_ID, "subq-savant-1.5", reduced)
 
     res = await client.patch(
         "/api/admin/llm-settings",
         headers=VALID,
-        json={"model": "subq-savant-1.4", "reasoning_effort": "high"},
+        json={"model": "subq-savant-1.5", "reasoning_effort": "high"},
     )
     assert res.status_code == 400
     assert res.json()["error"] == "invalid_reasoning_effort"
@@ -188,7 +188,7 @@ async def test_stream_chat_routes_subq_model_through_gateway(monkeypatch):
     maker = async_sessionmaker(engine, expire_on_commit=False)
 
     async with maker() as s:
-        s.add(AppSetting(key=LLM_MODEL_KEY, value="subq-savant-1.4"))
+        s.add(AppSetting(key=LLM_MODEL_KEY, value="subq-savant-1.5"))
         s.add(AppSetting(key=LLM_REASONING_KEY, value="high"))
         await s.commit()
 
@@ -215,7 +215,7 @@ async def test_stream_chat_routes_subq_model_through_gateway(monkeypatch):
     # Без LLM_GATEWAY_TOKEN авторизация не отправляется: ключи живут у шлюза.
     assert captured["auth"] is None
     body = json.loads(captured["payload"])
-    assert body["model"] == "subq/subq-savant-1.4"
+    assert body["model"] == "subq/subq-savant-1.5"
     assert body["reasoning_effort"] == "high"
 
     await engine.dispose()

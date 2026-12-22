@@ -21,12 +21,8 @@
         "baseURL": "https://api.subq.ai/v1"
       },
       "models": {
-        "subq-savant-1.4": {
-          "name": "SubQ Savant 1.4",
-          "limit": { "context": 4000000 }
-        },
-        "subq-savant-latest": {
-          "name": "SubQ Savant",
+        "subq-savant-1.5": {
+          "name": "SubQ Savant 1.5",
           "limit": { "context": 4000000 }
         }
       }

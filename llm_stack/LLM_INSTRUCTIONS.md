@@ -34,7 +34,7 @@ OpenAI-совместимому API:
 | `opencode/deepseek-v4.1-flash-free` | DeepSeek V4.1 Flash Free (бесплатно) | через `opencode` (одноразовая сессия, `read` только `/workspace`) |
 | `zai/glm-5.4` | GLM 5.4 | напрямую в Z.AI API |
 | `zai/glm-5.3-flash` | GLM 5.3 Flash | напрямую в Z.AI API |
-| `subq/subq-savant-1.4` | SubQ Savant 1.4 | SubQ через VPN-сайдкар `vpn` |
+| `subq/subq-savant-1.5` | SubQ Savant 1.5 | SubQ через VPN-сайдкар `vpn` |
 
 SubQ блокирует запросы из РФ (HTTP 403 с пустым телом), поэтому его трафик идёт
 через HTTP-прокси контейнера `vpn` (Hysteria 2, ключ владельца). Через VPN идёт
@@ -43,7 +43,7 @@ SubQ блокирует запросы из РФ (HTTP 403 с пустым те�
 отключайте прокси для SubQ и не перекладывайте его трафик на другие сервисы.
 
 Можно передавать и короткие имена без префикса (`deepseek-v4.1-flash-free`,
-`glm-5.4`, `glm-5.3-flash`, `subq-savant-1.4`) — шлюз развернёт их в
+`glm-5.4`, `glm-5.3-flash`, `subq-savant-1.5`) — шлюз развернёт их в
 канонические id.
 
 Пример запроса (без стриминга):

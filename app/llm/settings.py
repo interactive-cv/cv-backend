@@ -62,7 +62,7 @@ LLM_MODELS: list[LLMModel] = [
     LLMModel(id="glm-5.4", provider="zai", label="GLM 5.4"),
     LLMModel(id="glm-5.3-flash", provider="zai", label="GLM Flash"),
     LLMModel(
-        id="subq-savant-1.4",
+        id="subq-savant-1.5",
         provider="subq",
         label="SubQ Savant",
         context_window=3_872_000,

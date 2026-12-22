@@ -55,7 +55,7 @@ async def test_gateway_models_list(gw_client):
     ids = [m["id"] for m in res.json()["data"]]
     assert "opencode/deepseek-v4.1-flash-free" in ids
     assert "zai/glm-5.4" in ids
-    assert "subq/subq-savant-1.4" in ids
+    assert "subq/subq-savant-1.5" in ids
 
 
 @pytest.mark.asyncio
@@ -357,7 +357,7 @@ async def test_gateway_subq_passthrough_drops_temperature(gw, gw_client):
     res = await gw_client.post(
         "/v1/chat/completions",
         json={
-            "model": "subq/subq-savant-1.4",
+            "model": "subq/subq-savant-1.5",
             "messages": [{"role": "user", "content": "hi"}],
             "temperature": 0.8,
             "reasoning_effort": "high",
@@ -367,7 +367,7 @@ async def test_gateway_subq_passthrough_drops_temperature(gw, gw_client):
     assert res.status_code == 200
     assert route.called
     assert captured["auth"] == "Bearer subq-test-key"
-    assert captured["payload"]["model"] == "subq-savant-1.4"
+    assert captured["payload"]["model"] == "subq-savant-1.5"
     assert "temperature" not in captured["payload"]
     assert captured["payload"]["reasoning_effort"] == "high"
     assert res.json()["choices"][0]["message"]["content"] == "SUBQ"
