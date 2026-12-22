@@ -56,7 +56,7 @@ MODELS: list[dict[str, str]] = [
     {"id": "opencode/deepseek-v4.1-flash-free", "owned_by": "opencode"},
     {"id": "zai/glm-5.4", "owned_by": "zai"},
     {"id": "zai/glm-5.3-flash", "owned_by": "zai"},
-    {"id": "subq/subq-savant-1.4", "owned_by": "subq"},
+    {"id": "subq/subq-savant-1.5", "owned_by": "subq"},
 ]
 
 # Короткие имена (как в реестре cv-backend) для удобного переключения.
@@ -64,7 +64,7 @@ MODEL_ALIASES: dict[str, str] = {
     "deepseek-v4.1-flash-free": "opencode/deepseek-v4.1-flash-free",
     "glm-5.4": "zai/glm-5.4",
     "glm-5.3-flash": "zai/glm-5.3-flash",
-    "subq-savant-1.4": "subq/subq-savant-1.4",
+    "subq-savant-1.5": "subq/subq-savant-1.5",
 }
 
 # Уровни reasoning для бесплатной модели OpenCode (варианты модели).
